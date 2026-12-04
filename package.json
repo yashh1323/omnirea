@@ -1,14 +1,31 @@
 {
   "name": "omnirea",
-  "version": "1.0.0",
-  "description": "Two-tier autonomous reverse engineering framework. Consolidates REA MCP tools, ReAgent CPU emulation parity, and Lean fast CLI recon for binaries, web, and apps.",
+  "version": "1.1.0",
+  "description": "Two-tier autonomous reverse engineering framework. Consolidates REA MCP tools, ReAgent parity verification, and Lean fast CLI recon for binaries, web, and apps.",
   "main": "bin/omnirea.js",
   "bin": {
     "omnirea": "./bin/omnirea.js"
   },
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "bin/",
+    "mcp/",
+    "playbooks/",
+    "skills/",
+    "rules/",
+    "cheatsheets/",
+    "ATTRIBUTIONS.md",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "test": "node bin/omnirea.js doctor",
+    "test": "node --test test/omnirea.test.mjs",
     "doctor": "node bin/omnirea.js doctor",
     "bench": "node scripts/benchmark.mjs",
     "bench:compare": "node scripts/compare-approaches.mjs"

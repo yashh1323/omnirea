@@ -1,11 +1,11 @@
 ---
 name: omnirea
-description: Two-tier autonomous reverse engineering framework. Routes between Tier 1 (fast CLI recon with zero token bloat) and Tier 2 (formal ReAgent decompilation and CPU emulation parity).
+description: Two-tier autonomous reverse engineering framework. Routes between Tier 1 (fast CLI recon with zero token bloat) and Tier 2 (formal ReAgent parity verification and REA MCP decompilation).
 ---
 
 # OmniREA: Two-Tier Autonomous Reverse Engineering Framework
 
-OmniREA is an intelligent reverse-engineering routing framework. It eliminates unnecessary MCP token bloat (saving up to 60% of LLM context) while guaranteeing mathematical and semantic parity when deep binary reconstruction is required.
+OmniREA is a two-tier reverse-engineering routing framework. It keeps routine reconnaissance in fast zero-MCP CLI tools (avoiding megabytes of upfront MCP tool schemas) and escalates to REA MCP (`rea-agents`) and ReAgent parity verification only when decompilation, CFG analysis, or behavioral proof is required.
 
 ---
 
@@ -19,10 +19,10 @@ OmniREA is an intelligent reverse-engineering routing framework. It eliminates u
                                   ▼
                ┌─────────────────────────────────────┐
                │ Tier 1: Fast CLI Recon (Zero-MCP)   │
-               │  - Magic bytes, hashes, format      │
-               │  - Windowed regex string search     │
-               │  - Section layout & imports/exports │
-               │  - ASAR / Zip / APK asset unpacking │
+               │  - Magic bytes, hashes, PE/ELF/ASAR │
+               │  - Windowed regex string triage     │
+               │  - Section layout & entropy check   │
+               │  - Hidden bundler dir scan (rg -uu) │
                └──────────────────┬──────────────────┘
                                   │
                   Can Tier 1 answer the question?
@@ -32,11 +32,11 @@ OmniREA is an intelligent reverse-engineering routing framework. It eliminates u
                                          │
                                          ▼
                ┌─────────────────────────────────────┐
-               │ Tier 2: Deep ReAgent Verification   │
+               │ Tier 2: Deep REA MCP + ReAgent      │
                │  - Ghidra / IDA CFG & decompilation │
                │  - AST cross-file dataflow tracing  │
                │  - 11-signal parity verification    │
-               │  - Unicorn CPU differential emu     │
+               │  - VM / Unicorn differential fuzzing│
                └─────────────────────────────────────┘
 ```
 
@@ -45,45 +45,47 @@ OmniREA is an intelligent reverse-engineering routing framework. It eliminates u
 ## When to Stay in Tier 1 (Fast Path)
 
 Stay in **Tier 1** if the user asks for:
-- File format, architecture, compiler version, or cryptographic hashes.
-- Hardcoded API keys, authorization tokens, URLs, IP addresses, or endpoints.
-- Electron ASAR bundle contents, directory trees, or package dependencies.
+- File format, PE/ELF/Mach-O architecture, section table, entropy, or cryptographic hashes (`omnirea scan <target> --deep --json`).
+- Hardcoded API keys, authorization tokens, URLs, IP addresses, or endpoints with surrounding context (`omnirea triage <target> --json`).
+- Electron `.asar` manifest listing or hidden `.vite/` / `.webpack/` bundle inspection.
 - Android APK manifest permissions or exported activities.
 - High-level triage overview before committing to deep decompilation.
 
-**Commands**: Use native shell tools (`omnirea scan`, `rg -uu`, `dumpbin`, `readelf`, `otool`, `strings`).
+**Commands**: Use `omnirea scan`, `omnirea triage`, `rg -uu`, `dumpbin`, `readelf`, `otool`, `strings`.
 
 ---
 
 ## When to Escalate to Tier 2 (Deep Path)
 
 Escalate to **Tier 2** immediately if the user asks for:
-- Reconstructing business logic into standalone clean-room C/C++, Rust, or Python.
+- Reconstructing business logic into standalone clean-room C/C++, Rust, TypeScript, or Python.
 - Decompiling obfuscated functions or analyzing complex control flow graphs (CFGs).
 - Cryptographic algorithm recovery (AES S-boxes, custom XOR state machines).
-- Mathematical proof of semantic equivalence between original and reconstructed code.
-- Dynamic runtime hooks (Frida), headless debugging (GDB/Rizin), or Unicorn CPU emulation.
+- Formal verification of equivalence between original and reconstructed code (`omnirea verify <candidate> --reference <orig>` for JS, or ReAgent + Unicorn CPU emulation for native binaries).
+- Dynamic runtime hooks (Frida), headless debugging (GDB/Rizin), or live browser/Electron observation.
 
-**Toolchain**: Invoke REA MCP tools (`open_binary`, `analyze_function`, `procedure_pseudo_code`, `trace_call_path`, `verify_reconstruction`).
+**Toolchain**: Invoke REA MCP (`npx -y rea-agents@6.7.0 mcp` on Node >=22.19, or `rea-agents@7.0.0` on Node >=22.23.4) tools (`open_binary`, `analyze_function`, `procedure_pseudo_code`, `trace_call_path`, `verify_reconstruction`).
 
 ---
 
-## Domain Reference Library (Progressive Disclosure)
+## Domain Reference Library (All 9 Progressive Guides)
 
 When investigating specific targets, read the corresponding deep reference guide in `./references/`:
-- **Android Applications**: [`./references/android-applications.md`](./references/android-applications.md) (APK layout, JNI, permissions, SSL bypass)
-- **JavaScript & Electron**: [`./references/javascript-applications.md`](./references/javascript-applications.md) (AST dataflow, sourcemaps, IPC contextBridge)
-- **Native Binaries (PE / ELF / Mach-O)**: [`./references/native-and-artifacts.md`](./references/native-and-artifacts.md) (Sections, symbols, imports/exports)
-- **Runtime Interception & Frida**: [`./references/runtime-observation.md`](./references/runtime-observation.md) (Dynamic hooking, API tracing)
-- **ReAgent Formal Verification**: [`./references/reagent-integration.md`](./references/reagent-integration.md) (11 signals, CPU differential emulation)
-- **MCP Toolchain Catalog**: [`./references/mcp-and-cli-toolchains.md`](./references/mcp-and-cli-toolchains.md) (213 REA tool catalog)
-- **Evidence Workflows**: [`./references/evidence-workflows.md`](./references/evidence-workflows.md) (Exporting/importing evidence bundles)
+1. **Android Applications**: [`./references/android-applications.md`](./references/android-applications.md) (APK layout, JNI, permissions, storage/crypto)
+2. **Connection & Recovery**: [`./references/connection-and-recovery.md`](./references/connection-and-recovery.md) (MCP connection diagnostics, deadlines, provider fallbacks)
+3. **Evidence Workflows**: [`./references/evidence-workflows.md`](./references/evidence-workflows.md) (Exporting/importing immutable evidence bundles)
+4. **JavaScript & Electron**: [`./references/javascript-applications.md`](./references/javascript-applications.md) (AST dataflow, sourcemaps, IPC `contextBridge`)
+5. **MCP & CLI Toolchains**: [`./references/mcp-and-cli-toolchains.md`](./references/mcp-and-cli-toolchains.md) (Reversing MCP servers, schemas, and offline clean-room replicas)
+6. **Native Binaries & Artifacts**: [`./references/native-and-artifacts.md`](./references/native-and-artifacts.md) (PE/ELF/Mach-O sections, symbols, imports/exports)
+7. **ReAgent Formal Verification**: [`./references/reagent-integration.md`](./references/reagent-integration.md) (11 parity signals, candidate overlays, Unicorn differential emulation)
+8. **REAP Prompt Templates**: [`./references/reap-prompt-templates.md`](./references/reap-prompt-templates.md) (All 16 domain investigation templates and wildcard prompt)
+9. **Runtime Observation & Frida**: [`./references/runtime-observation.md`](./references/runtime-observation.md) (Bounded dynamic hooking, API tracing)
 
 ---
 
 ## The Tri-Bucket Output Standard
 
 Every OmniREA report must structure findings into three distinct buckets:
-1. **Confirmed Facts**: Citing concrete proof (file path, line number, hex offset, or Evidence ID).
+1. **Confirmed Facts**: Citing concrete proof (file path, line number, byte offset, or Evidence ID).
 2. **Inferences**: Hypotheses deduced from observed naming conventions or call patterns.
 3. **Residual Unknowns**: Unresolved gaps or code paths protected by encryption/packing.

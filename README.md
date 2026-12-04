@@ -3,9 +3,9 @@
 <div align="center">
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![NPM Version](https://img.shields.io/badge/npm-v1.0.0-cb3837.svg)](https://www.npmjs.com/package/omnirea)
+[![Release](https://img.shields.io/github/v/release/yashh1323/omnirea)](https://github.com/yashh1323/omnirea/releases)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933.svg)](https://nodejs.org)
 [![Architecture](https://img.shields.io/badge/Architecture-Two--Tier%20Hybrid-orange.svg)](#the-two-tier-architecture)
-[![Upstream Heritage](https://img.shields.io/badge/Ancestors-398k%2B%E2%98%85%20Combined-yellow.svg)](#acknowledgments--upstream-projects)
 
 </div>
 
@@ -14,7 +14,7 @@
 ## Table of Contents
 - [The Actual Problem](#the-actual-problem)
 - [The Two-Tier Architecture](#the-two-tier-architecture)
-- [Empirical Benchmarks (Local Machine Measurements)](#empirical-benchmarks-local-machine-measurements)
+- [Empirical Benchmarks (Live Local Measurements)](#empirical-benchmarks-live-local-measurements)
 - [1-Click Turnkey AI Assistant Setup](#1-click-turnkey-ai-assistant-setup)
 - [Manual Copy-and-Paste MCP Configuration](#manual-copy-and-paste-mcp-configuration)
 - [3 Ready-to-Paste Agent Magic Prompts](#3-ready-to-paste-agent-magic-prompts)
@@ -23,102 +23,128 @@
 - [The 16 REAP Domain Playbooks](#the-16-reap-domain-playbooks)
 - [Output Standard: The Tri-Bucket Format](#output-standard-the-tri-bucket-format)
 - [Acknowledgments & Upstream Projects](#acknowledgments--upstream-projects)
+- [Contributing](#contributing)
 - [License](#license)
 
 ---
 
 ## The Actual Problem
 
-Most AI reverse engineering setups right now hit one of two walls:
+Most AI reverse engineering setups hit one of two walls:
 
-1. **The MCP Token Dump**: You load an MCP server with 200+ tools. Before your agent even reads the first byte of your binary, **372,000 tokens of JSON schema** are dumped into the prompt. Turns get sluggish, queries cost \$0.10 to \$0.30 each, and the context window runs out of room before you reach the actual logic.
-2. **The Dumb Grep Trap**: You strip away all tools and rely entirely on `strings` and `grep`. It works great for finding an unencrypted API key in two seconds—until you hit obfuscated control flow, custom XOR ciphers, or an ARM64-to-x86 bridge where regex simply cannot tell you if two functions do the same thing.
+1. **The MCP Schema Dump**: You connect a 200+ tool MCP server up front. Before your agent inspects a single byte, `tools/list` delivers **3.39 MB of JSON** (`~887,571` est. tokens at 4 B/tok across 213 tools, or `836.9 KB` / `~214,245` est. tokens for input schemas alone), and cold MCP boot + AST analysis takes seconds even for a quick endpoint check.
+2. **The Dumb Grep Trap**: You drop MCP completely and rely only on `strings` and `grep`. That finds an unencrypted URL in milliseconds—until you hit packed PE sections, obfuscated control flow, or clean-room code reconstruction where regex cannot prove two functions behave identically.
 
-**OmniREA exists to stop picking between those extremes.** 
+**OmniREA stops forcing a choice between those two extremes.**
 
-It sets up an intelligent **Two-Tier Pipeline**: 80% of routine triage (unpacking ASARs, checking headers, finding strings, dumping PE exports) runs locally through fast terminal commands with **zero tool schema overhead**. When you hit a routine that actually needs decompilation, CFG analysis, or register-level proof, the agent escalates to Tier 2 with Ghidra and Unicorn CPU emulation.
+It wires a **Two-Tier Pipeline**:
+- **Tier 1 (Zero-MCP Fast Path)**: Magic-byte + PE/ELF/Mach-O/ASAR header inspection, Shannon entropy, chunked windowed regex triage (`±60` char context + byte offsets), and cross-platform CLI cheatsheets with **0 upfront MCP schemas**.
+- **Tier 2 (Deep Verification & REA MCP)**: Live `rea-agents` MCP server (`rea-agents@6.7.0` with 213 tools on Node `>=22.19`, or `rea-agents@7.0.0` with 274 tools on Node `>=22.23.4`) paired with an honest **11-signal static + 200-vector `node:vm` differential parity verifier** (`omnirea verify --reference`) and ReAgent Unicorn CPU emulation workflows.
 
 ```mermaid
 flowchart TD
-    Target[Target Binary / APK / Electron / Bundle] --> Router{Complexity & Task Check}
-    
+    Target[Target Binary / APK / Electron ASAR / Bundle] --> Router{Complexity & Task Check}
+
     subgraph Tier1 [Tier 1: Fast Path - Zero-MCP CLI]
-        Router -->|Triage / Strings / Endpoints / Version| FastPath[Native Terminal Recon]
-        FastPath --> TriageDone[Fast Answers: 0 MCP Token Overhead, ~1-2 Turns]
+        Router -->|Format / Entropy / Windowed Triage / ASAR| FastPath[omnirea scan & triage]
+        FastPath --> TriageDone[Fast JSON Output: 0 Upfront MCP Schemas]
     end
-    
-    subgraph Tier2 [Tier 2: Deep Path - ReAgent + REA MCP]
-        Router -->|Decompilation / CFG / Structs / Cryptanalysis| Escalate[Escalate to Heavy Engine]
-        Escalate --> MCP[REA MCP + IDA / Ghidra / Frida]
-        MCP --> Parity[11-Signal Parity Verification & Differential Emulation]
+
+    subgraph Tier2 [Tier 2: Deep Path - REA MCP + ReAgent Parity]
+        Router -->|Decompilation / CFG / Clean-Room Proof| Escalate[Escalate to Tier 2]
+        Escalate --> MCP[Live rea-agents MCP + Ghidra / IDA / Frida]
+        MCP --> Parity[11-Signal Parity Audit & VM / Unicorn Differential Proof]
     end
-    
+
     TriageDone -.->|Need Formal Proof?| Escalate
 ```
 
 ---
 
-## Empirical Benchmarks (Local Machine Measurements)
+## Empirical Benchmarks (Live Local Measurements)
 
-Measured directly on Windows 11 (AMD Ryzen 7, Node.js v22) across real binary and source targets. Anyone can verify and reproduce these measurements locally by running `npm run bench` or `npm run bench:compare`:
+Measured directly on **Windows 11 (AMD Ryzen 7 7435HS, Node.js v22.23.2)** against a live **REA v6.7.0 MCP server** (`scripts/rea.mjs mcp`) and validated `--json` OmniREA outputs. Zero estimated or borrowed numbers—reproduce locally with `npm run bench` and `npm run bench:compare`:
 
 <p align="center">
-  <img src="assets/benchmark-chart.svg" alt="OmniREA Empirical Benchmark Chart" width="100%">
+  <img src="assets/benchmark-chart.svg" alt="OmniREA vs Live REA v6.7 MCP Empirical Benchmark Chart" width="100%">
 </p>
 
-### 1. Head-to-Head Architectural Matrix (Real Target: `test/fixtures/sample-app/bundle.js`)
+### 1. Head-to-Head vs Live REA v6.7.0 MCP (`test/fixtures/sample-app` & `cmd.exe`)
 
-| Metric | Monolithic Heavy REA MCP | OmniREA Tier-1 Fast Path | OmniREA Tier-2 Deep Verify |
+| Metric | Live REA v6.7.0 MCP (Measured) | OmniREA Tier-1 Fast Path (Measured) | OmniREA Tier-2 Verify (Measured) |
 | :--- | :---: | :---: | :---: |
-| **Tool Schemas In Context** | 213 schemas (~382,580 tok) | **0 schemas (0 tokens)** | **Isolated on-demand** |
-| **Triage Execution Latency** | ~1,500 – 4,000 ms per RPC | **56.6 ms** (`omnirea triage`) | **58.0 ms** (with solver) |
-| **Payload Injected into LLM** | ~120 – 850 KB verbose dumps | **1,531 bytes clean JSON** | **Structured Proof Report** |
-| **Agent Turns to Solve** | 3 – 5 conversational turns | **1 turn** (instant triage) | **1 turn verification** |
-| **Algorithmic Math Solving** | Heavy manual loop | Flags hypothesis | **Synthesizes & Proves Key** |
-| **11-Signal Parity Audit** | Manual / external | N/A (Recon only) | **11/11 Verified (PASS)** |
+| **Upfront Tool Schema Wire Payload** | 3,550,285 B (3.39 MB, 213 tools) | **0 B (0 tools)** | **On-demand only** |
+| **Est. Schema Tokens (@ 4 B/tok)** | ~887,571 (wire) / ~214,245 (input-only) | **0 tokens** | **On-demand only** |
+| **JS App Triage Latency (`sample-app`)** | 6,854.5 ms cold (1,671.5 ms warm RPC) | **83.4 ms** (82.2× cold / 20.0× warm) | **102.0 ms** (400 VM checks) |
+| **JS Analysis Valid JSON Payload** | 940,831 B (918.8 KB AST graph) | **3,228 B** (99.66% smaller) | **3,778 B** |
+| **PE Binary Check (`cmd.exe` - 332 KB)** | 5,208.2 ms cold (25.2 ms warm RPC, 28,929 B) | **84.6 ms** cold (**1,528 B** JSON) | Escalates on demand |
 
-### 2. Micro-Level Operation Benchmarks (Native System Targets)
+### 2. Local Micro-Benchmarks (`npm run bench`, 5-pass JSON Averages)
 
-| Operation & Target | Monolithic Heavy REA MCP | OmniREA Tier-1 Fast Path | Measured Difference |
+| Operation & Target | Measured Latency (5-pass avg) | Valid JSON Payload | Est. Tokens (@ 4 B/tok) |
 | :--- | :---: | :---: | :---: |
-| **Tool Schema Prompt Overhead** | 836.9 KB JSON (~372,600 tokens) | **0.0 KB (0 tokens)** | **100% token elimination** |
-| **PE Binary Triage (`cmd.exe` - 339 KB)** | Ingests 213 tool schemas + disassembler | **61.8 – 78.8 ms** (`omnirea scan`) | **Instant (<80ms)** (structured JSON payload) |
-| **Credential & Endpoint Triage (`server.js`)** | Ingests 213 tool schemas + AST relations | **60.2 – 77.7 ms** (`omnirea triage`) | **Instant (<80ms)** (structured JSON payload) |
-| **Payload Size Delivered to AI** | Megabytes of tool schemas & AST nodes | **261 – 1,543 bytes structured JSON** | **99.9% smaller payload** |
+| **Bundled REA Input Schemas (`mcp/rea/`, 213 files)** | Static disk catalog | 856,979 B (836.9 KB) | ~214,245 |
+| **OmniREA `scan --json` (`cmd.exe`)** | **87.1 ms** | **1,528 B** | ~382 |
+| **OmniREA `triage --json` (`bundle.js`)** | **97.1 ms** | **2,131 B** | ~533 |
+| **OmniREA `verify --reference --json` (400 VM checks)** | **98.6 ms** | **3,778 B** | ~945 |
 
-*All timings are 5-pass local performance averages measured with `performance.now()` in Node.js via `npm run bench` and `npm run bench:compare`.*
+*Notes: Token estimates use a single transparent `bytes / 4` formula everywhere. Live REA MCP measurements average 3 fresh JSON-RPC stdio sessions; OmniREA measurements average 5 cold subprocess executions validated via `JSON.parse()`.*
 
 ---
 
 ## 1-Click Turnkey AI Assistant Setup
 
-You can wire OmniREA directly into **Google Antigravity**, **Cursor IDE**, **Claude Code**, or **Claude Desktop** with one command:
+Run OmniREA directly from GitHub with zero cloning (no npm registry account required):
 
 ```bash
-# Auto-detects your environment and installs everything:
-npx omnirea setup
+# Preview every file write and backup first (zero disk changes):
+npx --yes github:yashh1323/omnirea setup --dry-run
+
+# Auto-detect and wire user-level AI clients safely (backs up existing configs):
+npx --yes github:yashh1323/omnirea setup
 ```
 
-Or target your specific setup explicitly:
+Or install globally once so `omnirea` is available everywhere on `PATH`:
+
 ```bash
-npx omnirea setup antigravity   # Copies 213 REA tool schemas + 3 skills to ~/.gemini/
-npx omnirea setup cursor        # Deploys .cursorrules & configures .cursor/mcp.json
-npx omnirea setup claude        # Deploys CLAUDE.md & configures claude_desktop_config.json
-npx omnirea setup workspace     # Configures the current repository directory
+npm install -g github:yashh1323/omnirea
+omnirea setup
 ```
 
-### What gets installed:
-1. **213 REA Tool Schemas**: Bundled directly in `mcp/rea/`. Covers PE resources, AST dataflow, Frida scripts, Mach-O loaders, and Android APK inspection.
-2. **3 Agent Skills**: Installed into your agent's brain (`omnirea`, `lean-recon`, `deep-verify`).
-3. **9 In-Depth Domain Reference Manuals**: Located in `skills/omnirea/references/` (covering Android, Electron, PE/ELF/Mach-O, Frida, and ReAgent).
-4. **16 REAP Domain Playbooks**: Pre-formatted tactical workflows for games, firmware, kernel drivers, and WebAssembly.
-5. **AI Behavioral Rules**: `.cursorrules` and `CLAUDE.md` to force the AI to triage with fast CLI tools first before firing up heavy disassemblers.
+Target specific environments explicitly:
+
+```bash
+omnirea setup antigravity   # Installs skills, omnirea-protocol.md, 213 schemas & merges ~/.gemini/config/mcp_config.json
+omnirea setup cursor        # Merges .cursor/mcp.json & deploys .cursorrules in current workspace
+omnirea setup claude        # Merges claude_desktop_config.json & deploys CLAUDE.md in current workspace
+omnirea setup workspace     # Configures current workspace (.cursor, .cursorrules, CLAUDE.md, skills/, playbooks/)
+```
+
+### Safety Guarantees Built into `omnirea setup`:
+- **No accidental overwrites**: Existing configs (`mcp_config.json`, `.cursor/mcp.json`, `claude_desktop_config.json`) are parsed, merged so all unrelated `mcpServers` are preserved, and backed up to `<file>.omnirea.bak` before modification.
+- **No CWD pollution in `auto` mode**: Default `omnirea setup` only updates detected user-level AI client directories (`~/.gemini/`, Claude Desktop, `~/.cursor/`). Workspace files are written only when you explicitly run `cursor`, `claude`, or `workspace`.
+- **Custom rule protection**: Existing non-OmniREA `.cursorrules` or `CLAUDE.md` files are preserved unless you pass `--force`.
+- **Runtime-aware REA pinning**: Automatically selects `rea-agents@7.0.0` (274 tools) on Node `>=22.23.4` / `>=24.22.1` / `>=26.12.1`, or `rea-agents@6.7.0` (213 tools) on Node `22.19–22.23.3` / `24.11–24.22.0` so REA's runtime gate never crashes on launch. Override anytime with `--rea-version <ver>`.
 
 ---
 
 ## Manual Copy-and-Paste MCP Configuration
 
-If you prefer to configure your AI assistant manually rather than using `npx omnirea setup`:
+If you prefer configuring your AI assistant manually (note the required `"mcp"` subcommand argument):
+
+> **Version note**: Use `rea-agents@6.7.0` on Node.js `>=22.19.0` (213 tools, matches `mcp/rea/`). On Node.js `>=22.23.4` or `>=24.22.1`, you can substitute `rea-agents@7.0.0` for 274 tools.
+
+### Google Antigravity (`~/.gemini/config/mcp_config.json`)
+```json
+{
+  "mcpServers": {
+    "rea": {
+      "command": "npx",
+      "args": ["-y", "rea-agents@6.7.0", "mcp"]
+    }
+  }
+}
+```
 
 ### Cursor IDE (`.cursor/mcp.json`)
 ```json
@@ -126,8 +152,7 @@ If you prefer to configure your AI assistant manually rather than using `npx omn
   "mcpServers": {
     "rea": {
       "command": "npx",
-      "args": ["-y", "@morluto/rea"],
-      "description": "OmniREA Live Reverse Engineering Server (213 Tools)"
+      "args": ["-y", "rea-agents@6.7.0", "mcp"]
     }
   }
 }
@@ -139,64 +164,63 @@ If you prefer to configure your AI assistant manually rather than using `npx omn
   "mcpServers": {
     "rea": {
       "command": "npx",
-      "args": ["-y", "@morluto/rea"]
+      "args": ["-y", "rea-agents@6.7.0", "mcp"]
     }
   }
 }
 ```
 
-### Google Antigravity & Gemini CLI
-Copy the bundled `mcp/rea/` directory directly into:
-* Windows: `%USERPROFILE%\.gemini\antigravity\mcp\rea`
-* macOS/Linux: `~/.gemini/antigravity/mcp/rea`
-
 ---
 
 ## 3 Ready-to-Paste Agent Magic Prompts
 
-Copy and paste these prompts directly into Cursor, Claude, or Antigravity for instant results:
+Copy and paste these prompts directly into Cursor, Claude, or Antigravity:
 
 ### 1. Instant Application Triage
 ```markdown
-Analyze the main components, entry points, and high-confidence attack surface of <target>. 
-Separate your findings into Confirmed Facts (with Evidence IDs), Inferences, and Residual Unknowns. 
+Analyze the main components, entry points, and high-confidence attack surface of <target>.
+Separate your findings into Confirmed Facts (with byte offsets or Evidence IDs), Inferences, and Residual Unknowns.
 Do not execute the binary.
 ```
 
 ### 2. Secret & Endpoint Hunting
 ```markdown
-Scan <target> for hardcoded credentials, authorization headers, private API routes, and cloud storage URLs. 
-Provide the exact string window with 50 characters of surrounding context and file offsets.
+Run windowed triage on <target> for hardcoded credentials, authorization headers, private API routes, and cloud storage URLs.
+Report exact byte offsets and ±60 characters of surrounding context for each match.
 ```
 
 ### 3. Clean-Room Algorithmic Reconstruction
 ```markdown
-Decompile the logic of <target_function> from <target_binary> and reconstruct it in clean-room Python. 
-Generate a CLONE_SPEC.md document verifying behavioral equivalence against the 11 ReAgent parity signals, 
-including register calling conventions and differential CPU emulation output.
+Decompile <target_function> from <target_binary> and reconstruct it in clean-room code.
+Produce a CLONE_SPEC.md verifying equivalence across the 11 ReAgent parity signals and differential execution vectors.
 ```
 
 ---
 
 ## Standalone Terminal Commands
 
-If you don't use an AI agent, you can run the CLI tools directly:
+After installing globally (`npm install -g github:yashh1323/omnirea`) or prefixing with `npx --yes github:yashh1323/omnirea`:
 
 ```bash
-# Detect file magic, architecture, format, and hashes
-npx omnirea scan ./target-binary.exe
+# Detect magic bytes, PE/ELF/Mach-O/ASAR/WASM architecture, hashes & directory breakdown
+omnirea scan ./target-binary.exe --deep --json
+omnirea scan ./extracted-app/ --json
 
-# Extract leaked API keys, tokens, endpoints, and IPs in <1s
-npx omnirea triage ./app.asar
+# Chunked windowed extraction (±60 char context + byte offsets) across files, dirs, or .asar
+omnirea triage ./test/fixtures/sample-app --json
+omnirea triage ./app.asar --json
 
-# Tier-2: 11-signal ReAgent formal parity audit & constraint solver
-npx omnirea verify ./bundle.js
+# Honest 11-signal static parity audit (Signal 11 skipped without --reference)
+omnirea verify ./candidate.js --json
 
-# Audit your machine for disassemblers, compilers, and toolchains
-npx omnirea doctor
+# Full 11-signal parity + 200-vector isolated node:vm differential equivalence proof
+omnirea verify ./test/fixtures/sample-app/reconstructed.js --reference ./test/fixtures/sample-app/bundle.js --json
+
+# Audit local toolchains (including VS BuildTools dumpbin) & REA Node compatibility
+omnirea doctor
 
 # List all 16 domain playbooks
-npx omnirea playbooks
+omnirea playbooks
 ```
 
 ---
@@ -204,32 +228,15 @@ npx omnirea playbooks
 ## The Two Tiers in Detail
 
 ### Tier 1: Fast CLI Reconnaissance (Zero MCP Overhead)
-Most reverse engineering tasks are reconnaissance. Tier 1 handles:
-* **Magic Byte Identification**: Instant PE, ELF, Mach-O, WASM, SQLite, and ZIP detection.
-* **Windowed String Extraction**: Never dumps entire files into context. Uses regex window slicing (`.{0,100}NEEDLE.{0,100}`) to capture surrounding code context without token blowup.
-* **Hidden Folder Discovery**: Uses `rg -uu` to uncover hidden `.vite/` and `.webpack/` build trees in Electron apps.
-* **Cross-Platform Matrix**: Includes native commands for Windows PowerShell (`dumpbin`, `Select-String`), Linux (`readelf`, `nm`), and macOS (`otool`, `plutil`).
+* **Native Magic & Header Parsing**: PE/COFF architecture & section tables, ELF class/machine, Mach-O vs Java `.class` disambiguation, native Electron `.asar` Pickle JSON header parsing, APK/IPA detection, WASM, and SQLite.
+* **Deep Static Inspection (`--deep`)**: Shannon byte entropy (`>7.2` packing alerts), bounded native tool probes (`dumpbin /dependents` on Windows, `readelf -h` on Linux), and mapped Tier-2 escalation toolchains.
+* **Bounded Windowed Triage**: Streams files in 4 MB chunks (512 B overlap, 64 MB cap), traverses hidden `.vite/` and `.webpack/` bundler directories, reads `.asar` archives natively, and emits `{ value, file, offset, context }` (`±60` chars).
+* **Cross-Platform Matrix**: See [cheatsheets/cross-platform-cli.md](cheatsheets/cross-platform-cli.md).
 
-👉 *See [cheatsheets/cross-platform-cli.md](cheatsheets/cross-platform-cli.md) for the complete command cheat sheet.*
-
-### Tier 2: Deep Formal Verification (ReAgent + REA MCP)
-When you need to decompile an obfuscated function or prove that clean-room Python or C++ code behaves identically to the original binary:
-* **Live REA MCP Server**: Interacts directly with `@morluto/rea` (213 tools).
-* **The 11 ReAgent Verification Signals**:
-  1. CFG topology & loop invariants
-  2. Calling convention & register usage
-  3. Stack frame layout & local variable offsets
-  4. Memory read/write access patterns
-  5. API call sequence order
-  6. Return code & exception handling parity
-  7. Cryptographic constant matching
-  8. Endianness & bit-shifting precision
-  9. Floating-point rounding parity
-  10. Dynamic timing & branching consistency
-  11. Unicorn CPU differential emulation (fuzzing registers side-by-side)
-* **Deliverable Artifact**: Produces a structured `CLONE_SPEC.md` with complete type signatures, data structures, and equivalence test harnesses.
-
-👉 *See [skills/deep-verify/SKILL.md](skills/deep-verify/SKILL.md) for full verification protocol details.*
+### Tier 2: Deep Formal Verification (`rea-agents` MCP + ReAgent Parity)
+* **Live REA MCP Server**: Registers `rea-agents@6.7.0` (213 tools, matching the 213 bundled offline schemas in `mcp/rea/`) or `rea-agents@7.0.0` (274 tools on Node `>=22.23.4`).
+* **Real 11-Signal Parity Verifier (`omnirea verify`)**: Evaluates 10 real static code checks (missing bodies, `TODO`/`FIXME` stubs, trivial forwarders, body density, cyclomatic complexity, call graph, constants, bitwise/modulus ops, NaN guards, input guards) plus Signal 11 live 200-vector `node:vm` differential fuzzing when `--reference` is provided (and honestly reports `SKIPPED` when omitted or on native binaries requiring Unicorn Engine).
+* **Deliverable Artifact**: Produces `CLONE_SPEC.md` with type signatures, Tri-Bucket evidence, and verification harnesses. See [skills/deep-verify/SKILL.md](skills/deep-verify/SKILL.md).
 
 ---
 
@@ -267,18 +274,18 @@ Every OmniREA report strictly separates findings into:
 
 ## Acknowledgments & Upstream Projects
 
-OmniREA is built upon the pioneering work of four open-source projects. For detailed attributions, see [ATTRIBUTIONS.md](ATTRIBUTIONS.md). All upstream licenses are respected under the MIT License:
+OmniREA builds upon four open-source projects, all distributed under the MIT License (see [ATTRIBUTIONS.md](ATTRIBUTIONS.md)):
 
-* **[morluto/rea](https://github.com/morluto/rea)** (MIT License): Created the original 207-tool Reverse Engineering Anything MCP server and evidence bundle architecture.
-* **[Dryxio/reagent](https://github.com/Dryxio/reagent)** (MIT License): Developed the 11-signal parity framework, formal C/C++ reconstruction loop, and Unicorn differential CPU emulation.
-* **[JoasASantos/REA-Prompts](https://github.com/JoasASantos/REA-Prompts)** (MIT License): Authored the original 16 REAP investigation prompt templates and the tri-bucket reporting standard.
-* **[aicodeking/leanrea](https://github.com/aicodeking/leanrea)** (MIT License): Proved that fast-path zero-MCP CLI reconnaissance saves 38% wall time and 60% tokens on triage queries.
+* **[morluto/rea](https://github.com/morluto/rea)** (MIT License): Created the Reverse Engineer Anything (`rea-agents`) MCP server (213 tools in v6.7, 274 tools in v7.0) and immutable evidence bundle architecture.
+* **[Dryxio/reagent](https://github.com/Dryxio/reagent)** (MIT License): Developed the 11-signal parity framework, formal reconstruction loop, and Unicorn differential CPU emulation.
+* **[JoasASantos/REA-Prompts](https://github.com/JoasASantos/REA-Prompts)** (MIT License): Authored the 16 REAP investigation prompt templates and the Tri-Bucket reporting standard.
+* **[aicodeking/leanrea](https://github.com/aicodeking/leanrea)** (MIT License): Pioneered zero-MCP fast-path CLI reconnaissance patterns, windowed slicing, and hidden bundler search.
 
 ---
 
 ## Contributing
 
-Contributions, domain playbooks, and improvements are welcome! Please read our [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before opening a pull request.
+Contributions, playbooks, and tests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) before opening an issue or pull request.
 
 ---
 

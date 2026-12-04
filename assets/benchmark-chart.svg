@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 480" width="880" height="480" style="background:#0d1117;border-radius:12px;border:1px solid #30363d;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 510" width="880" height="510" style="background:#0d1117;border-radius:12px;border:1px solid #30363d;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
   <defs>
     <linearGradient id="heavyGrad" x1="0%" y1="0%" x2="100%" y2="0%">
       <stop offset="0%" stop-color="#f85149"/>
@@ -15,73 +15,78 @@
   </defs>
 
   <!-- Title & Subtitle -->
-  <text x="36" y="44" fill="#f0f6fc" font-size="20" font-weight="700">OmniREA vs Monolithic REA: Empirical Benchmark</text>
-  <text x="36" y="68" fill="#8b949e" font-size="12">100% Verified Local Machine Measurements (Windows 11, AMD Ryzen 7, Node.js v22) • Real Fixtures</text>
+  <text x="36" y="42" fill="#f0f6fc" font-size="19" font-weight="700">OmniREA vs Live REA v6.7 MCP: Empirical Benchmark</text>
+  <text x="36" y="65" fill="#8b949e" font-size="12">100% Live Measured on Windows 11 (AMD Ryzen 7, Node.js v22.23.2) • Validated --json Outputs • Zero Estimates</text>
 
   <!-- Legend -->
-  <rect x="520" y="32" width="12" height="12" rx="3" fill="#da3633"/>
-  <text x="538" y="43" fill="#c9d1d9" font-size="12">Monolithic REA</text>
+  <rect x="515" y="29" width="12" height="12" rx="3" fill="#da3633"/>
+  <text x="533" y="40" fill="#c9d1d9" font-size="12">Live REA v6.7 MCP</text>
 
-  <rect x="650" y="32" width="12" height="12" rx="3" fill="#3fb950"/>
-  <text x="668" y="43" fill="#c9d1d9" font-size="12">OmniREA Tier-1</text>
+  <rect x="660" y="29" width="12" height="12" rx="3" fill="#3fb950"/>
+  <text x="678" y="40" fill="#c9d1d9" font-size="12">OmniREA Tier-1</text>
 
-  <rect x="780" y="32" width="12" height="12" rx="3" fill="#58a6ff"/>
-  <text x="798" y="43" fill="#c9d1d9" font-size="12">OmniREA Tier-2</text>
+  <rect x="780" y="29" width="12" height="12" rx="3" fill="#58a6ff"/>
+  <text x="798" y="40" fill="#c9d1d9" font-size="12">OmniREA Tier-2</text>
 
-  <!-- SECTION 1: Upfront Token Overhead -->
+  <!-- SECTION 1: Upfront MCP Schema Payload -->
   <g transform="translate(36, 95)">
-    <text x="0" y="16" fill="#f0f6fc" font-size="14" font-weight="600">Prompt Context Token Overhead (Schemas Injected)</text>
-    <text x="640" y="16" fill="#58a6ff" font-size="12" font-weight="600" text-anchor="end">100% Token Elimination</text>
+    <text x="0" y="16" fill="#f0f6fc" font-size="14" font-weight="600">Upfront Tool Schema Payload (MCP tools/list Wire JSON)</text>
+    <text x="808" y="16" fill="#58a6ff" font-size="12" font-weight="600" text-anchor="end">100% Upfront Elimination</text>
 
-    <!-- Bar 1: Monolithic -->
-    <text x="0" y="42" fill="#8b949e" font-size="12">Monolithic REA</text>
-    <rect x="150" y="28" width="560" height="20" rx="4" fill="url(#heavyGrad)"/>
-    <text x="720" y="43" fill="#f85149" font-size="12" font-weight="700">~382,580 tokens (836.9 KB)</text>
+    <!-- Bar 1: Live REA MCP -->
+    <text x="0" y="42" fill="#8b949e" font-size="12">REA v6.7 MCP</text>
+    <rect x="135" y="28" width="470" height="20" rx="4" fill="url(#heavyGrad)"/>
+    <text x="615" y="43" fill="#f85149" font-size="12" font-weight="700">3.39 MB (213 tools, ~887k est. tok)</text>
 
-    <!-- Bar 2: OmniREA -->
-    <text x="0" y="70" fill="#8b949e" font-size="12">OmniREA (T1/T2)</text>
-    <rect x="150" y="56" width="3" height="20" rx="2" fill="url(#tier1Grad)"/>
-    <text x="162" y="71" fill="#3fb950" font-size="12" font-weight="700">0 tokens (Zero upfront schemas)</text>
+    <!-- Bar 2: OmniREA Tier-1 -->
+    <text x="0" y="70" fill="#8b949e" font-size="12">OmniREA Tier-1</text>
+    <rect x="135" y="56" width="3" height="20" rx="2" fill="url(#tier1Grad)"/>
+    <text x="148" y="71" fill="#3fb950" font-size="12" font-weight="700">0 bytes (0 schemas upfront; 836.9 KB input catalog offline)</text>
   </g>
 
-  <!-- SECTION 2: Triage Execution Latency -->
-  <g transform="translate(36, 205)">
-    <text x="0" y="16" fill="#f0f6fc" font-size="14" font-weight="600">Physical Triage Execution Latency (Wall-Clock ms)</text>
-    <text x="640" y="16" fill="#3fb950" font-size="12" font-weight="600" text-anchor="end">44× Faster Triage</text>
+  <!-- SECTION 2: JS App Triage Latency (sample-app) -->
+  <g transform="translate(36, 200)">
+    <text x="0" y="16" fill="#f0f6fc" font-size="14" font-weight="600">JS App Triage Wall-Clock Latency (test/fixtures/sample-app)</text>
+    <text x="808" y="16" fill="#3fb950" font-size="12" font-weight="600" text-anchor="end">82.2× Cold / 20.0× Warm Faster</text>
 
-    <!-- Bar 1: Monolithic -->
-    <text x="0" y="42" fill="#8b949e" font-size="12">Monolithic REA</text>
-    <rect x="150" y="28" width="560" height="20" rx="4" fill="url(#heavyGrad)"/>
-    <text x="720" y="43" fill="#f85149" font-size="12" font-weight="700">~2,500 ms (Multi-step RPC)</text>
+    <!-- Bar 1: REA Cold Session -->
+    <text x="0" y="42" fill="#8b949e" font-size="12">REA MCP (cold)</text>
+    <rect x="135" y="28" width="470" height="20" rx="4" fill="url(#heavyGrad)"/>
+    <text x="615" y="43" fill="#f85149" font-size="12" font-weight="700">6,854.5 ms (5,183 ms boot + 1,671.5 ms RPC)</text>
 
-    <!-- Bar 2: OmniREA Tier 1 -->
-    <text x="0" y="70" fill="#8b949e" font-size="12">OmniREA Tier-1</text>
-    <rect x="150" y="56" width="13" height="20" rx="3" fill="url(#tier1Grad)"/>
-    <text x="172" y="71" fill="#3fb950" font-size="12" font-weight="700">56.6 ms (Instant CLI recon)</text>
+    <!-- Bar 2: REA Warm RPC -->
+    <text x="0" y="70" fill="#8b949e" font-size="12">REA MCP (warm)</text>
+    <rect x="135" y="56" width="115" height="20" rx="4" fill="#b62324"/>
+    <text x="260" y="71" fill="#ffa198" font-size="12" font-weight="700">1,671.5 ms (analyze_javascript_application RPC)</text>
 
-    <!-- Bar 3: OmniREA Tier 2 -->
-    <text x="0" y="98" fill="#8b949e" font-size="12">OmniREA Tier-2</text>
-    <rect x="150" y="84" width="14" height="20" rx="3" fill="url(#tier2Grad)"/>
-    <text x="172" y="99" fill="#58a6ff" font-size="12" font-weight="700">58.0 ms (With 11-signal solver)</text>
+    <!-- Bar 3: OmniREA Tier-1 -->
+    <text x="0" y="98" fill="#8b949e" font-size="12">OmniREA Tier-1</text>
+    <rect x="135" y="84" width="6" height="20" rx="2" fill="url(#tier1Grad)"/>
+    <text x="150" y="99" fill="#3fb950" font-size="12" font-weight="700">83.4 ms (omnirea triage --json, 5-pass avg)</text>
+
+    <!-- Bar 4: OmniREA Tier-2 -->
+    <text x="0" y="126" fill="#8b949e" font-size="12">OmniREA Tier-2</text>
+    <rect x="135" y="112" width="7" height="20" rx="2" fill="url(#tier2Grad)"/>
+    <text x="150" y="127" fill="#58a6ff" font-size="12" font-weight="700">102.0 ms (omnirea verify --reference, 400 VM checks)</text>
   </g>
 
-  <!-- SECTION 3: Payload Delivered to Agent -->
-  <g transform="translate(36, 340)">
-    <text x="0" y="16" fill="#f0f6fc" font-size="14" font-weight="600">Payload Size Delivered to AI Assistant (Bytes)</text>
-    <text x="640" y="16" fill="#3fb950" font-size="12" font-weight="600" text-anchor="end">99.8% Payload Reduction</text>
+  <!-- SECTION 3: Valid JSON Payload Returned -->
+  <g transform="translate(36, 365)">
+    <text x="0" y="16" fill="#f0f6fc" font-size="14" font-weight="600">JSON Payload Returned to Agent (test/fixtures/sample-app)</text>
+    <text x="808" y="16" fill="#3fb950" font-size="12" font-weight="600" text-anchor="end">99.66% Smaller Payload</text>
 
-    <!-- Bar 1: Monolithic -->
-    <text x="0" y="42" fill="#8b949e" font-size="12">Monolithic REA</text>
-    <rect x="150" y="28" width="560" height="20" rx="4" fill="url(#heavyGrad)"/>
-    <text x="720" y="43" fill="#f85149" font-size="12" font-weight="700">836,979 bytes (Verbose dump)</text>
+    <!-- Bar 1: REA MCP -->
+    <text x="0" y="42" fill="#8b949e" font-size="12">REA v6.7 MCP</text>
+    <rect x="135" y="28" width="470" height="20" rx="4" fill="url(#heavyGrad)"/>
+    <text x="615" y="43" fill="#f85149" font-size="12" font-weight="700">940,831 bytes (918.8 KB AST graph)</text>
 
-    <!-- Bar 2: OmniREA Tier 1 -->
+    <!-- Bar 2: OmniREA Tier-1 -->
     <text x="0" y="70" fill="#8b949e" font-size="12">OmniREA Tier-1</text>
-    <rect x="150" y="56" width="4" height="20" rx="2" fill="url(#tier1Grad)"/>
-    <text x="164" y="71" fill="#3fb950" font-size="12" font-weight="700">1,531 bytes (Compact JSON)</text>
+    <rect x="135" y="56" width="3" height="20" rx="2" fill="url(#tier1Grad)"/>
+    <text x="148" y="71" fill="#3fb950" font-size="12" font-weight="700">3,228 bytes (windowed JSON with offsets &amp; ±60 char ctx)</text>
   </g>
 
   <!-- Footer Banner -->
-  <rect x="36" y="442" width="808" height="24" rx="4" fill="#161b22"/>
-  <text x="440" y="458" fill="#8b949e" font-size="11" text-anchor="middle">Reproduce locally on your machine: run <tspan fill="#58a6ff" font-weight="700">npm run bench:compare</tspan></text>
+  <rect x="36" y="470" width="808" height="24" rx="4" fill="#161b22"/>
+  <text x="440" y="486" fill="#8b949e" font-size="11" text-anchor="middle">Reproduce locally on your machine: <tspan fill="#58a6ff" font-weight="700">npm run bench</tspan> &amp; <tspan fill="#58a6ff" font-weight="700">npm run bench:compare</tspan></text>
 </svg>

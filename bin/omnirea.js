@@ -2,21 +2,101 @@
 
 /**
  * OmniREA CLI: Autonomous Two-Tier Reverse Engineering Toolkit
- * Consolidating Lean CLI Recon, REAP Domain Playbooks, REA Tooling, and ReAgent Verification.
+ * Consolidating Lean CLI Recon, REAP Domain Playbooks, REA MCP Tooling, and ReAgent Parity Verification.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execSync } from 'node:child_process';
+import vm from 'node:vm';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
+const REA_COMPAT_VERSION = '6.7.0';
+const REA_LATEST_VERSION = '7.0.0';
+
+function getHomeDir() {
+  return process.env.OMNIREA_HOME_OVERRIDE || os.homedir();
+}
+
+function getBundledSchemaCount() {
+  const mcpDir = path.join(ROOT_DIR, 'mcp', 'rea');
+  if (!fs.existsSync(mcpDir)) return 0;
+  return fs.readdirSync(mcpDir).filter((f) => f.endsWith('.json')).length;
+}
+
+function parseNodeVersion(verStr = process.versions.node) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(String(verStr || '').trim());
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
+}
+
+function satisfiesRea7(verStr = process.versions.node) {
+  const v = parseNodeVersion(verStr);
+  if (!v) return false;
+  if (v.major === 22) return v.minor > 23 || (v.minor === 23 && v.patch >= 4);
+  if (v.major === 24) return v.minor > 22 || (v.minor === 22 && v.patch >= 1);
+  if (v.major > 26) return true;
+  if (v.major === 26) return v.minor > 12 || (v.minor === 12 && v.patch >= 1);
+  return false;
+}
+
+function satisfiesRea6(verStr = process.versions.node) {
+  const v = parseNodeVersion(verStr);
+  if (!v) return false;
+  if (v.major === 22) return v.minor >= 19;
+  if (v.major === 24) return v.minor >= 11;
+  return v.major >= 26;
+}
+
+function resolveReaMcpServer(opts = {}) {
+  const nodeVersion = opts.nodeVersion || process.versions.node;
+  const version =
+    opts.reaVersion ||
+    (satisfiesRea7(nodeVersion) ? REA_LATEST_VERSION : REA_COMPAT_VERSION);
+  const pkgSpec = `rea-agents@${version}`;
+  const compatible =
+    version.startsWith('7.') ? satisfiesRea7(nodeVersion) : satisfiesRea6(nodeVersion);
+  return {
+    version,
+    pkgSpec,
+    compatible,
+    nodeVersion,
+    serverEntry: {
+      command: 'npx',
+      args: ['-y', pkgSpec, 'mcp']
+    }
+  };
+}
+
+function isExistingReaConfigValid(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (typeof entry.command !== 'string' || !Array.isArray(entry.args)) return false;
+  if (entry.args.some((a) => typeof a === 'string' && a.includes('@morluto/rea'))) {
+    return false;
+  }
+  const hasMcpArg = entry.args.includes('mcp') || entry.args.includes('--mcp');
+  if (!hasMcpArg) return false;
+
+  const firstArg = entry.args[0];
+  if (
+    typeof firstArg === 'string' &&
+    (firstArg.endsWith('.mjs') || firstArg.endsWith('.js')) &&
+    path.isAbsolute(firstArg)
+  ) {
+    return fs.existsSync(firstArg);
+  }
+  if (entry.args.some((a) => typeof a === 'string' && a.startsWith('rea-agents'))) {
+    return true;
+  }
+  return false;
+}
 
 function printBanner() {
   console.log(`
@@ -31,70 +111,418 @@ function printBanner() {
 }
 
 function printHelp() {
+  const schemaCount = getBundledSchemaCount();
   printBanner();
   console.log(`Usage:
-  omnirea setup [target]      One-click install REA MCP (214 tools), skills & AI rules
-  omnirea scan <file|dir>     Fast Tier-1 magic header, format & architecture detection
-  omnirea triage <file|dir>   Extract endpoints, keys, tokens & credentials
-  omnirea verify <file>       Tier-2 deep 11-signal ReAgent parity audit & constraint solver
-  omnirea playbooks          List all 16 integrated REAP domain playbooks
-  omnirea doctor             Check local toolchain environment (CLI & disassemblers)
-  omnirea version            Show current OmniREA version
-  omnirea help               Show this help message
+  omnirea setup [target]               Configure AI assistants safely (with backups & --dry-run)
+  omnirea scan <file|dir>              Fast Tier-1 magic header, format, architecture & dir scan
+  omnirea triage <file|dir|.asar>      Windowed extraction of endpoints, credentials & IPs
+  omnirea verify <file>                11-signal static parity audit & optional VM differential fuzzing
+  omnirea playbooks                    List all 16 integrated REAP domain playbooks
+  omnirea doctor                       Check local toolchain environment & REA Node compatibility
+  omnirea version                      Show current OmniREA version
+  omnirea help                         Show this help message
 
 Setup Targets:
-  omnirea setup              Auto-detect AI environment and install everywhere
-  omnirea setup antigravity  Install into Google Antigravity (~/.gemini/)
-  omnirea setup cursor       Install into Cursor IDE (.cursorrules & mcp.json)
-  omnirea setup claude       Install into Claude Desktop / Claude Code (CLAUDE.md)
-  omnirea setup workspace    Configure the current project workspace
+  omnirea setup                        Auto-detect user-level AI clients (Antigravity, Claude Desktop, global Cursor)
+  omnirea setup antigravity            Install skills, rules, ${schemaCount} schemas & register REA in ~/.gemini/config/mcp_config.json
+  omnirea setup cursor                 Merge .cursor/mcp.json & deploy .cursorrules in current workspace
+  omnirea setup claude                 Register Claude Desktop MCP & deploy CLAUDE.md in current workspace
+  omnirea setup workspace              Configure current project workspace (.cursor, .cursorrules, CLAUDE.md, skills, playbooks)
 
 Options:
-  --deep, -d                 Suggest Tier-2 escalation route and verification signals
-  --json                     Output structured JSON for agent consumption
+  --deep, -d                           Enable deep static metadata, entropy, native tool probe & Tier-2 escalation plan
+  --json                               Output machine-readable structured JSON
+  --dry-run, -n                        Preview setup writes and backups without modifying disk
+  --force, -f                          Overwrite existing custom rules or valid REA MCP entries (backs up first)
+  --reference <file>                   Original reference JS file for live 200-vector VM differential testing in verify
+  --func <name>                        Restrict verify differential fuzzing to a single function name
+  --rea-version <ver>                  Pin explicit rea-agents version during setup (e.g. 6.7.0 or 7.0.0)
 `);
 }
 
-function detectFormat(buffer) {
-  if (buffer.length < 4) return { format: 'unknown', description: 'File too small' };
-  
-  if (buffer[0] === 0x4D && buffer[1] === 0x5A) {
-    return { format: 'PE/COFF', type: 'Windows Executable/DLL', tier2Recommended: true };
+// ---------- Safe Process Probing (Direct spawnSync, shell: false) ----------
+
+function resolveBinaryOnPath(binName) {
+  const locator = process.platform === 'win32' ? 'where.exe' : 'which';
+  const res = spawnSync(locator, [binName], {
+    shell: false,
+    encoding: 'utf-8',
+    timeout: 4000
+  });
+  if (res.status !== 0 || !res.stdout) return null;
+  const candidates = res.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (candidates.length === 0) return null;
+  if (process.platform === 'win32') {
+    const exe = candidates.find((c) => c.toLowerCase().endsWith('.exe'));
+    return exe || candidates[0];
   }
-  if (buffer[0] === 0x7F && buffer[1] === 0x45 && buffer[2] === 0x4C && buffer[3] === 0x46) {
-    const is64 = buffer[4] === 2;
-    return { format: 'ELF', type: `Linux/Android Binary (${is64 ? '64-bit' : '32-bit'})`, tier2Recommended: true };
+  return candidates[0];
+}
+
+function findVsDumpbinOnWindows() {
+  if (process.platform !== 'win32') return null;
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const vswhere = path.join(pf86, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
+  if (!fs.existsSync(vswhere)) return null;
+  const res = spawnSync(
+    vswhere,
+    ['-latest', '-products', '*', '-find', '**\\Hostx64\\x64\\dumpbin.exe'],
+    { shell: false, encoding: 'utf-8', timeout: 5000 }
+  );
+  if (res.status !== 0 || !res.stdout) return null;
+  const found = res.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && fs.existsSync(l));
+  return found || null;
+}
+
+function runToolSafe(executablePath, args, timeoutMs = 4000) {
+  if (!executablePath) return { ok: false, status: -1, stdout: '', stderr: '' };
+  const isWinBatch =
+    process.platform === 'win32' && /\.(cmd|bat)$/i.test(executablePath);
+  const cmd = isWinBatch ? process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe' : executablePath;
+  const cmdArgs = isWinBatch ? ['/d', '/s', '/c', executablePath, ...args] : args;
+
+  const res = spawnSync(cmd, cmdArgs, {
+    shell: false,
+    encoding: 'utf-8',
+    timeout: timeoutMs,
+    maxBuffer: 2 * 1024 * 1024
+  });
+  return {
+    ok: !res.error && res.status === 0,
+    status: res.status ?? -1,
+    stdout: res.stdout || '',
+    stderr: res.stderr || '',
+    error: res.error ? res.error.message : null
+  };
+}
+
+function probeExecutable(binName, args, fallbackResolver = null, acceptResult = null) {
+  let resolved = binName === 'node' ? process.execPath : resolveBinaryOnPath(binName);
+  let viaFallback = false;
+  if (!resolved && typeof fallbackResolver === 'function') {
+    resolved = fallbackResolver();
+    viaFallback = Boolean(resolved);
   }
+  if (!resolved) {
+    return { installed: false, path: null, note: null };
+  }
+  const run = runToolSafe(resolved, args, 4000);
+  const installed = typeof acceptResult === 'function' ? acceptResult(run) : run.ok;
+  return {
+    installed,
+    path: resolved,
+    viaFallback,
+    note: viaFallback && installed ? 'Detected via Visual Studio BuildTools (not on default PATH)' : null
+  };
+}
+
+// ---------- Format Detection, Entropy & ASAR Header Parser ----------
+
+function computeShannonEntropy(buffer) {
+  if (!buffer || buffer.length === 0) return 0;
+  const sampleLen = Math.min(buffer.length, 2 * 1024 * 1024);
+  const freq = new Uint32Array(256);
+  for (let i = 0; i < sampleLen; i++) {
+    freq[buffer[i]]++;
+  }
+  let entropy = 0;
+  for (let i = 0; i < 256; i++) {
+    if (freq[i] === 0) continue;
+    const p = freq[i] / sampleLen;
+    entropy -= p * Math.log2(p);
+  }
+  return Number(entropy.toFixed(3));
+}
+
+function parseAsarHeader(buffer) {
+  // Chromium Pickle header: [0..3]=4 (payload size), [4..7]=header pickle size,
+  // [8..11]=header payload size, [12..15]=string length, [16..16+strLen]=UTF-8 JSON
+  if (!buffer || buffer.length < 20) return null;
+  if (buffer.readUInt32LE(0) !== 4) return null;
+  const jsonLen = buffer.readUInt32LE(12);
+  if (jsonLen < 10 || jsonLen > 32 * 1024 * 1024 || 16 + jsonLen > buffer.length) {
+    return null;
+  }
+  const headerSlice = buffer.subarray(16, 16 + jsonLen).toString('utf-8');
+  if (!headerSlice.startsWith('{') || !headerSlice.includes('"files"')) return null;
+  try {
+    const parsed = JSON.parse(headerSlice);
+    if (!parsed || typeof parsed.files !== 'object') return null;
+    const dataOffset = 8 + buffer.readUInt32LE(4);
+    const entries = [];
+    const walk = (node, prefix) => {
+      if (!node || typeof node !== 'object') return;
+      for (const [name, meta] of Object.entries(node)) {
+        const rel = prefix ? `${prefix}/${name}` : name;
+        if (meta && meta.files) {
+          walk(meta.files, rel);
+        } else if (meta && typeof meta.size === 'number') {
+          entries.push({
+            path: rel,
+            size: meta.size,
+            offset: meta.offset !== undefined ? dataOffset + Number(meta.offset) : null
+          });
+        }
+      }
+    };
+    walk(parsed.files, '');
+    return { headerJsonBytes: jsonLen, dataOffset, entryCount: entries.length, entries };
+  } catch {
+    return null;
+  }
+}
+
+function parsePeMetadata(buffer) {
+  if (buffer.length < 0x40 || buffer[0] !== 0x4d || buffer[1] !== 0x5a) return null;
+  const peOffset = buffer.readUInt32LE(0x3c);
+  if (peOffset + 24 > buffer.length) return null;
   if (
-    (buffer[0] === 0xFE && buffer[1] === 0xED && buffer[2] === 0xFA && (buffer[3] === 0xCE || buffer[3] === 0xCF)) ||
-    (buffer[0] === 0xCF && buffer[1] === 0xFA && buffer[2] === 0xED && buffer[3] === 0xFE) ||
-    (buffer[0] === 0xCA && buffer[1] === 0xFE && buffer[2] === 0xBA && buffer[3] === 0xBE)
+    buffer[peOffset] !== 0x50 ||
+    buffer[peOffset + 1] !== 0x45 ||
+    buffer[peOffset + 2] !== 0x00 ||
+    buffer[peOffset + 3] !== 0x00
   ) {
-    return { format: 'Mach-O', type: 'Apple Darwin / macOS / iOS Binary', tier2Recommended: true };
+    return { validPe: false };
   }
-  if (buffer[0] === 0x50 && buffer[1] === 0x4B && buffer[2] === 0x03 && buffer[3] === 0x04) {
-    return { format: 'ZIP', type: 'Archive (APK, IPA, JAR, or Office doc)', tier2Recommended: false };
+  const machine = buffer.readUInt16LE(peOffset + 4);
+  const numSections = buffer.readUInt16LE(peOffset + 6);
+  const optHeaderSize = buffer.readUInt16LE(peOffset + 20);
+  const machineMap = {
+    0x8664: 'x86_64 (AMD64)',
+    0x014c: 'x86 (i386)',
+    0xaa64: 'ARM64 (AArch64)',
+    0x01c0: 'ARM'
+  };
+  const arch = machineMap[machine] || `0x${machine.toString(16)}`;
+  const sectionTableOffset = peOffset + 24 + optHeaderSize;
+  const sections = [];
+  for (let i = 0; i < Math.min(numSections, 32); i++) {
+    const off = sectionTableOffset + i * 40;
+    if (off + 40 > buffer.length) break;
+    const name = buffer
+      .subarray(off, off + 8)
+      .toString('ascii')
+      .replace(/\0+$/, '');
+    const virtualSize = buffer.readUInt32LE(off + 8);
+    const rawSize = buffer.readUInt32LE(off + 16);
+    sections.push({ name, virtualSize, rawSize });
   }
-  if (buffer[0] === 0x00 && buffer[1] === 0x61 && buffer[2] === 0x73 && buffer[3] === 0x6D) {
-    return { format: 'WASM', type: 'WebAssembly Binary Module', tier2Recommended: true };
-  }
-  if (buffer.subarray(0, 15).toString('utf-8') === 'SQLite format 3') {
-    return { format: 'SQLite', type: 'SQLite Database', tier2Recommended: false };
+  const packerHints = sections
+    .map((s) => s.name)
+    .filter((n) => /^(UPX\d|\.vmp|themida|\.aspack|\.petite)/i.test(n));
+  return { validPe: true, architecture: arch, sectionCount: numSections, sections, packerHints };
+}
+
+function parseElfMetadata(buffer) {
+  if (buffer.length < 20) return null;
+  const is64 = buffer[4] === 2;
+  const isLE = buffer[5] === 1;
+  const machine = isLE ? buffer.readUInt16LE(18) : buffer.readUInt16BE(18);
+  const archMap = {
+    0x3e: 'x86_64',
+    0xb7: 'ARM64 (AArch64)',
+    0x03: 'x86',
+    0x28: 'ARM',
+    0xf3: 'RISC-V',
+    0x08: 'MIPS'
+  };
+  return {
+    bits: is64 ? 64 : 32,
+    endianness: isLE ? 'little-endian' : 'big-endian',
+    architecture: archMap[machine] || `0x${machine.toString(16)}`
+  };
+}
+
+function detectFormat(buffer, filePath = '') {
+  if (!buffer || buffer.length < 4) {
+    return { format: 'unknown', type: 'File too small', tier2Recommended: false };
   }
 
-  const textSample = buffer.subarray(0, 512).toString('utf-8');
+  if (buffer[0] === 0x4d && buffer[1] === 0x5a) {
+    const pe = parsePeMetadata(buffer);
+    const archLabel = pe && pe.validPe ? ` (${pe.architecture})` : '';
+    return {
+      format: 'PE/COFF',
+      type: `Windows Executable/DLL${archLabel}`,
+      tier2Recommended: true,
+      metadata: pe
+    };
+  }
+  if (buffer[0] === 0x7f && buffer[1] === 0x45 && buffer[2] === 0x4c && buffer[3] === 0x46) {
+    const elf = parseElfMetadata(buffer);
+    return {
+      format: 'ELF',
+      type: `Linux/Android Binary (${elf ? `${elf.bits}-bit ${elf.architecture}` : 'ELF'})`,
+      tier2Recommended: true,
+      metadata: elf
+    };
+  }
+  if (buffer[0] === 0xca && buffer[1] === 0xfe && buffer[2] === 0xba && buffer[3] === 0xbe) {
+    // Distinguish Mach-O Universal Fat (nfat_arch < 32) from Java .class (major version >= 45)
+    const secondWord = buffer.length >= 8 ? buffer.readUInt32BE(4) : 0;
+    if (secondWord > 0 && secondWord < 32) {
+      return {
+        format: 'Mach-O',
+        type: `Apple Universal Fat Binary (${secondWord} architectures)`,
+        tier2Recommended: true
+      };
+    }
+    return {
+      format: 'Java Class',
+      type: 'JVM Compiled Bytecode (.class)',
+      tier2Recommended: true
+    };
+  }
+  if (
+    (buffer[0] === 0xfe && buffer[1] === 0xed && buffer[2] === 0xfa && (buffer[3] === 0xce || buffer[3] === 0xcf)) ||
+    ((buffer[0] === 0xce || buffer[0] === 0xcf) && buffer[1] === 0xfa && buffer[2] === 0xed && buffer[3] === 0xfe)
+  ) {
+    const is64 = buffer[0] === 0xcf || buffer[3] === 0xcf;
+    return {
+      format: 'Mach-O',
+      type: `Apple Darwin / macOS / iOS Binary (${is64 ? '64-bit' : '32-bit'})`,
+      tier2Recommended: true
+    };
+  }
+  if (buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04) {
+    const probeText = buffer.subarray(0, Math.min(buffer.length, 4096)).toString('latin1');
+    if (probeText.includes('AndroidManifest.xml') || filePath.toLowerCase().endsWith('.apk')) {
+      return { format: 'APK', type: 'Android Application Package (ZIP)', tier2Recommended: true };
+    }
+    if (probeText.includes('Payload/') || filePath.toLowerCase().endsWith('.ipa')) {
+      return { format: 'IPA', type: 'iOS Application Archive (ZIP)', tier2Recommended: true };
+    }
+    return { format: 'ZIP', type: 'Archive (ZIP / JAR / Office / Package)', tier2Recommended: false };
+  }
+  if (buffer[0] === 0x00 && buffer[1] === 0x61 && buffer[2] === 0x73 && buffer[3] === 0x6d) {
+    return { format: 'WASM', type: 'WebAssembly Binary Module', tier2Recommended: true };
+  }
+  if (buffer.length >= 15 && buffer.subarray(0, 15).toString('utf-8') === 'SQLite format 3') {
+    return { format: 'SQLite', type: 'SQLite 3 Database', tier2Recommended: false };
+  }
+
+  const asar = parseAsarHeader(buffer);
+  if (asar) {
+    return {
+      format: 'ASAR',
+      type: `Electron Application Archive (${asar.entryCount} files)`,
+      tier2Recommended: false,
+      metadata: {
+        headerJsonBytes: asar.headerJsonBytes,
+        dataOffset: asar.dataOffset,
+        entryCount: asar.entryCount,
+        sampleEntries: asar.entries.slice(0, 15).map((e) => e.path)
+      }
+    };
+  }
+
+  const textSample = buffer.subarray(0, Math.min(buffer.length, 1024)).toString('utf-8');
   if (textSample.includes('<!DOCTYPE html') || textSample.includes('<html')) {
-    return { format: 'HTML', type: 'Web Page', tier2Recommended: false };
+    return { format: 'HTML', type: 'Web Page / Markup', tier2Recommended: false };
   }
   if (textSample.trim().startsWith('{') || textSample.trim().startsWith('[')) {
     try {
-      JSON.parse(buffer.toString('utf-8'));
-      return { format: 'JSON', type: 'JSON Data / Manifest', tier2Recommended: false };
-    } catch (_) {}
+      if (buffer.length <= 2 * 1024 * 1024) {
+        JSON.parse(buffer.toString('utf-8'));
+        return { format: 'JSON', type: 'JSON Data / Manifest', tier2Recommended: false };
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  if (['.js', '.mjs', '.cjs', '.ts', '.jsx', '.tsx'].includes(ext)) {
+    return { format: 'JavaScript', type: 'JavaScript / TypeScript Source or Bundle', tier2Recommended: false };
+  }
+  if (['.py', '.c', '.cc', '.cpp', '.h', '.rs', '.go', '.java', '.md', '.txt'].includes(ext)) {
+    return { format: 'Source/Text', type: `Text / Source (${ext})`, tier2Recommended: false };
   }
 
   return { format: 'Binary/Data', type: 'Generic binary or raw data', tier2Recommended: false };
 }
+
+function getEscalationPlan(format) {
+  const plans = {
+    'PE/COFF': {
+      playbook: 'playbooks/03_native_binary_exploration.md',
+      tier1Commands: ['omnirea triage <file>', 'dumpbin /headers /dependents /imports <file>'],
+      tier2McpTools: ['open_binary', 'inspect_pe_resources', 'binary_overview', 'analyze_function', 'procedure_pseudo_code']
+    },
+    ELF: {
+      playbook: 'playbooks/03_native_binary_exploration.md',
+      tier1Commands: ['readelf -h -d -s <file>', 'objdump -d <file>'],
+      tier2McpTools: ['open_binary', 'inspect_binary_layout', 'binary_overview', 'analyze_function']
+    },
+    'Mach-O': {
+      playbook: 'playbooks/03_native_binary_exploration.md',
+      tier1Commands: ['otool -hv -L <file>', 'nm -u <file>'],
+      tier2McpTools: ['open_binary', 'inspect_macho', 'inspect_signature', 'analyze_function']
+    },
+    WASM: {
+      playbook: 'playbooks/06_wasm_portability.md',
+      tier1Commands: ['wasm-objdump -x <file>', 'omnirea triage <file>'],
+      tier2McpTools: ['inspect_wasm_artifact', 'compare_wasm_interfaces']
+    },
+    ASAR: {
+      playbook: 'playbooks/11_electron_and_javascript.md',
+      tier1Commands: ['omnirea triage <file>', 'npx asar list <file>'],
+      tier2McpTools: ['analyze_javascript_application', 'inspect_electron_fuses', 'trace_javascript_semantics']
+    },
+    JavaScript: {
+      playbook: 'playbooks/11_electron_and_javascript.md',
+      tier1Commands: ['omnirea triage <file>', 'rg -uu "https?://|ipcMain|contextBridge" <dir>'],
+      tier2McpTools: ['analyze_javascript_application', 'trace_javascript_semantics', 'recover_javascript_sources']
+    },
+    APK: {
+      playbook: 'playbooks/08_android_and_mobile.md',
+      tier1Commands: ['apktool d -s -r <file>', 'omnirea triage <extracted_dir>'],
+      tier2McpTools: ['inspect_android_package', 'search_android_classes', 'decode_android_resources']
+    }
+  };
+  return (
+    plans[format] || {
+      playbook: 'playbooks/01_getting_started.md',
+      tier1Commands: ['omnirea triage <file>'],
+      tier2McpTools: ['open_binary', 'inspect_artifact']
+    }
+  );
+}
+
+function collectFilesRecursive(dirPath, maxFiles = 1000) {
+  const results = [];
+  const skipDirs = new Set(['.git', 'node_modules']);
+  const stack = [dirPath];
+  while (stack.length > 0 && results.length < maxFiles) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        if (!skipDirs.has(entry.name)) {
+          stack.push(full);
+        }
+      } else if (entry.isFile()) {
+        results.push(full);
+        if (results.length >= maxFiles) break;
+      }
+    }
+  }
+  return results;
+}
+
+// ---------- Command: scan ----------
 
 function scanFile(filePath, opts = {}) {
   if (!fs.existsSync(filePath)) {
@@ -104,30 +532,151 @@ function scanFile(filePath, opts = {}) {
 
   const stat = fs.statSync(filePath);
   if (stat.isDirectory()) {
-    console.log(`Directory: ${filePath}`);
-    const files = fs.readdirSync(filePath);
-    console.log(`Contains ${files.length} top-level entries.`);
+    const files = collectFilesRecursive(filePath, 1000);
+    const formatCounts = {};
+    let totalBytes = 0;
+    const tier2Candidates = [];
+    const scannedFiles = [];
+
+    for (const f of files) {
+      let fStat;
+      try {
+        fStat = fs.statSync(f);
+      } catch {
+        continue;
+      }
+      totalBytes += fStat.size;
+      const fd = fs.openSync(f, 'r');
+      const headLen = Math.min(fStat.size, 65536);
+      const headBuf = Buffer.alloc(headLen);
+      try {
+        if (headLen > 0) fs.readSync(fd, headBuf, 0, headLen, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const det = detectFormat(headBuf, f);
+      formatCounts[det.format] = (formatCounts[det.format] || 0) + 1;
+      const rel = path.relative(filePath, f);
+      if (det.tier2Recommended) {
+        tier2Candidates.push({ file: rel, format: det.format, type: det.type, sizeBytes: fStat.size });
+      }
+      if (scannedFiles.length < 50) {
+        scannedFiles.push({ file: rel, format: det.format, sizeBytes: fStat.size });
+      }
+    }
+
+    const dirReport = {
+      target: path.resolve(filePath),
+      kind: 'directory',
+      fileCount: files.length,
+      totalBytes,
+      totalHuman: `${(totalBytes / 1024).toFixed(2)} KB`,
+      formatBreakdown: formatCounts,
+      tier2Recommended: tier2Candidates.length > 0,
+      tier2Candidates: tier2Candidates.slice(0, 25),
+      sampleFiles: scannedFiles
+    };
+
+    if (opts.deep) {
+      dirReport.deep = {
+        recommendedPlaybook:
+          formatCounts['ASAR'] || formatCounts['JavaScript']
+            ? 'playbooks/11_electron_and_javascript.md'
+            : tier2Candidates.length > 0
+              ? 'playbooks/03_native_binary_exploration.md'
+              : 'playbooks/01_getting_started.md',
+        nextCommand: `omnirea triage "${filePath}" --json`
+      };
+    }
+
+    if (opts.json) {
+      console.log(JSON.stringify(dirReport, null, 2));
+      return;
+    }
+
+    printBanner();
+    console.log(`Directory:   ${dirReport.target}`);
+    console.log(`Files:       ${dirReport.fileCount} (${dirReport.totalHuman})`);
+    console.log(`Formats:     ${Object.entries(formatCounts).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}`);
+    console.log(`Tier-2 Rec:  ${dirReport.tier2Recommended ? `YES (${tier2Candidates.length} native/compiled target(s))` : 'NO [Stay in Tier-1 Fast Path]'}`);
+    if (tier2Candidates.length > 0) {
+      console.log(`\nTier-2 Candidates:`);
+      tier2Candidates.slice(0, 10).forEach((c) => {
+        console.log(`  - ${c.file} [${c.format}: ${c.type}]`);
+      });
+    }
+    if (opts.deep && dirReport.deep) {
+      console.log(`\nDeep Escalation Plan:`);
+      console.log(`  Playbook:  ${dirReport.deep.recommendedPlaybook}`);
+      console.log(`  Next Step: ${dirReport.deep.nextCommand}`);
+    }
+    console.log('');
     return;
   }
 
   const buffer = fs.readFileSync(filePath);
   const hash = crypto.createHash('sha256').update(buffer).digest('hex');
   const md5 = crypto.createHash('md5').update(buffer).digest('hex');
-  const detection = detectFormat(buffer);
+  const detection = detectFormat(buffer, filePath);
 
   const report = {
     target: path.resolve(filePath),
+    kind: 'file',
     sizeBytes: stat.size,
-    sizeHuman: (stat.size / 1024).toFixed(2) + ' KB',
-    hashes: { sha256: hash, md5: md5 },
+    sizeHuman: `${(stat.size / 1024).toFixed(2)} KB`,
+    hashes: { sha256: hash, md5 },
     format: detection.format,
     type: detection.type,
-    tier1Action: 'Fast CLI inspection (strings, grep, symbols)',
-    tier2Recommended: detection.tier2Recommended,
-    escalationTrigger: detection.tier2Recommended 
-      ? 'Target contains compiled native logic. Escalate to Tier-2 for Ghidra/IDA decompilation & 11-signal ReAgent parity verification.'
-      : 'Target can be 100% analyzed in Tier-1 Fast Path with zero MCP token bloat.'
+    tier1Action: 'Fast CLI inspection (omnirea triage, strings, headers, symbols)',
+    tier2Recommended: Boolean(detection.tier2Recommended),
+    escalationTrigger: detection.tier2Recommended
+      ? 'Target contains compiled bytecode/native logic. Escalate to Tier-2 for Ghidra/IDA decompilation & ReAgent parity verification.'
+      : 'Target can be triaged in Tier-1 Fast Path with zero upfront MCP schema overhead.'
   };
+
+  if (detection.metadata) {
+    report.metadata = detection.metadata;
+  }
+
+  if (opts.deep) {
+    const entropy = computeShannonEntropy(buffer);
+    const plan = getEscalationPlan(detection.format);
+    let nativeProbe = null;
+
+    if (detection.format === 'PE/COFF' && process.platform === 'win32') {
+      const dumpbin = probeExecutable(
+        'dumpbin',
+        ['/?'],
+        findVsDumpbinOnWindows,
+        (r) => !r.error && (r.ok || /COFF\/PE Dumper/i.test(r.stdout + r.stderr))
+      );
+      if (dumpbin.installed && dumpbin.path) {
+        const depRun = runToolSafe(dumpbin.path, ['/dependents', report.target], 4000);
+        if (depRun.ok) {
+          const dlls = [...new Set(depRun.stdout.match(/[A-Za-z0-9_.-]+\.dll/gi) || [])];
+          nativeProbe = { tool: 'dumpbin /dependents', importedDlls: dlls.slice(0, 25) };
+        }
+      }
+    } else if (detection.format === 'ELF' && process.platform !== 'win32') {
+      const readelf = probeExecutable('readelf', ['--version']);
+      if (readelf.installed && readelf.path) {
+        const hdrRun = runToolSafe(readelf.path, ['-h', report.target], 4000);
+        if (hdrRun.ok) {
+          nativeProbe = { tool: 'readelf -h', summary: hdrRun.stdout.split(/\r?\n/).slice(0, 12) };
+        }
+      }
+    }
+
+    report.deep = {
+      shannonEntropy: entropy,
+      packingSuspected:
+        entropy > 7.2 || Boolean(detection.metadata?.packerHints?.length),
+      playbook: plan.playbook,
+      tier1Commands: plan.tier1Commands,
+      tier2McpTools: plan.tier2McpTools,
+      nativeProbe
+    };
+  }
 
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));
@@ -140,34 +689,169 @@ function scanFile(filePath, opts = {}) {
   console.log(`Format:      ${report.format} (${report.type})`);
   console.log(`SHA-256:     ${report.hashes.sha256}`);
   console.log(`MD5:         ${report.hashes.md5}`);
+  if (detection.metadata?.sections?.length) {
+    console.log(
+      `Sections:    ${detection.metadata.sections.map((s) => s.name).join(', ')}`
+    );
+  }
   console.log(`\nRouting Recommendation:`);
   console.log(`  Tier-1 Recon:  ${report.tier1Action}`);
-  console.log(`  Tier-2 Needed: ${report.tier2Recommended ? 'YES [Escalate to ReAgent/Ghidra]' : 'NO [Stay in Tier-1 Fast Path]'}`);
-  console.log(`  Rationale:     ${report.escalationTrigger}\n`);
+  console.log(`  Tier-2 Needed: ${report.tier2Recommended ? 'YES [Escalate to REA MCP / ReAgent]' : 'NO [Stay in Tier-1 Fast Path]'}`);
+  console.log(`  Rationale:     ${report.escalationTrigger}`);
+
+  if (opts.deep && report.deep) {
+    console.log(`\nDeep Static Analysis (--deep):`);
+    console.log(`  Entropy:       ${report.deep.shannonEntropy} bits/byte (${report.deep.packingSuspected ? 'HIGH - packing/compression likely' : 'normal'})`);
+    console.log(`  Playbook:      ${report.deep.playbook}`);
+    console.log(`  Tier-2 Tools:  ${report.deep.tier2McpTools.join(' -> ')}`);
+    if (report.deep.nativeProbe?.importedDlls) {
+      console.log(`  Linked DLLs:   ${report.deep.nativeProbe.importedDlls.join(', ')}`);
+    }
+  }
+  console.log('');
 }
 
-function triageFile(filePath, opts = {}) {
-  if (!fs.existsSync(filePath)) {
-    console.error(`Error: File "${filePath}" not found.`);
+// ---------- Command: triage (True Chunked Windowed Regex + ASAR + Dir) ----------
+
+function sanitizeWindow(str) {
+  return str.replace(/[\r\n\t]+/g, ' ').replace(/[^\x20-\x7e]/g, '.').trim();
+}
+
+function scanChunkWindowed(text, fileLabel, baseOffset, collectors) {
+  const WINDOW = 60;
+  const patterns = [
+    {
+      bucket: 'urls',
+      regex: /(?:https?|wss?):\/\/[a-zA-Z0-9_\-.]+(?::\d+)?(?:\/[a-zA-Z0-9_.\-~%!$&'()*+,;=:@/]*)?/gi
+    },
+    {
+      bucket: 'potentialCredentials',
+      regex:
+        /(?:['"]?(?:api[_-]?key|secret[_-]?key|auth[_-]?token|bearer[_-]?token|access[_-]?token|private[_-]?key|password|secret|token|jwt)['"]?[\w\s]{0,20}[:=]\s*['"`]([a-zA-Z0-9_\-.!@#$%^&*+/=]{8,128})['"`]|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?|AKIA[0-9A-Z]{16}|sk_(?:live|test)_[A-Za-z0-9]{16,}|AIzaSy[A-Za-z0-9_-]{20,})/gi
+    },
+    {
+      bucket: 'ipAddresses',
+      regex: /\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b/g
+    }
+  ];
+
+  for (const { bucket, regex } of patterns) {
+    let m;
+    while ((m = regex.exec(text)) !== null) {
+      const val = m[0];
+      const absOffset = baseOffset + m.index;
+      const dedupeKey = `${fileLabel}:${val}`;
+      if (collectors[bucket].seen.has(dedupeKey)) continue;
+      collectors[bucket].seen.add(dedupeKey);
+
+      const winStart = Math.max(0, m.index - WINDOW);
+      const winEnd = Math.min(text.length, m.index + val.length + WINDOW);
+      collectors[bucket].items.push({
+        value: val,
+        file: fileLabel,
+        offset: absOffset,
+        context: sanitizeWindow(text.slice(winStart, winEnd))
+      });
+    }
+  }
+}
+
+function triageSingleFileChunked(absPath, label, collectors, maxBytes = 64 * 1024 * 1024) {
+  const stat = fs.statSync(absPath);
+  const CHUNK_SIZE = 4 * 1024 * 1024;
+  const OVERLAP = 512;
+  const bytesToScan = Math.min(stat.size, maxBytes);
+  const truncated = stat.size > maxBytes;
+  let asarInfo = null;
+
+  const fd = fs.openSync(absPath, 'r');
+  try {
+    // Check if Electron ASAR archive
+    const headLen = Math.min(stat.size, 65536);
+    if (headLen >= 20) {
+      const headBuf = Buffer.alloc(headLen);
+      fs.readSync(fd, headBuf, 0, headLen, 0);
+      const asarProbe = parseAsarHeader(headBuf);
+      if (asarProbe) {
+        asarInfo = {
+          entryCount: asarProbe.entryCount,
+          sampleEntries: asarProbe.entries.slice(0, 20).map((e) => e.path)
+        };
+      }
+    }
+
+    let pos = 0;
+    const readBuf = Buffer.alloc(Math.min(CHUNK_SIZE, Math.max(bytesToScan, 1)));
+    while (pos < bytesToScan) {
+      const len = Math.min(readBuf.length, bytesToScan - pos);
+      const bytesRead = fs.readSync(fd, readBuf, 0, len, pos);
+      if (bytesRead <= 0) break;
+      const chunkText = readBuf.subarray(0, bytesRead).toString('latin1');
+      scanChunkWindowed(chunkText, label, pos, collectors);
+      if (pos + bytesRead >= bytesToScan) break;
+      pos += bytesRead - OVERLAP;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { bytesScanned: bytesToScan, truncated, asarInfo };
+}
+
+function triageFile(targetPath, opts = {}) {
+  if (!fs.existsSync(targetPath)) {
+    console.error(`Error: File or directory "${targetPath}" not found.`);
     process.exit(1);
   }
 
-  const content = fs.readFileSync(filePath, 'utf-8');
-  
-  const urlRegex = /https?:\/\/[a-zA-Z0-9_\-.]+(:\d+)?(\/[a-zA-Z0-9_.\-~%!$&'()*+,;=:@/]*)/gi;
-  const keyRegex = /['"]?(?:api[_-]?key|secret[_-]?key|auth[_-]?token|bearer[_-]?token|access[_-]?token|private[_-]?key|password|secret|token|bearer|jwt)['"]?[\w\s]*[:= ]+['"]?([a-zA-Z0-9_\-.!@#$%^&*]{8,128})['"]?/gi;
-  const ipRegex = /\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b/g;
+  const stat = fs.statSync(targetPath);
+  const collectors = {
+    urls: { seen: new Set(), items: [] },
+    potentialCredentials: { seen: new Set(), items: [] },
+    ipAddresses: { seen: new Set(), items: [] }
+  };
 
-  const urls = [...new Set(content.match(urlRegex) || [])];
-  const keys = [...new Set(content.match(keyRegex) || [])];
-  const ips = [...new Set(content.match(ipRegex) || [])];
+  let filesScanned = 0;
+  let totalBytesScanned = 0;
+  let anyTruncated = false;
+  let asarManifest = null;
+
+  if (stat.isDirectory()) {
+    const files = collectFilesRecursive(targetPath, 500);
+    for (const f of files) {
+      const rel = path.relative(targetPath, f);
+      const res = triageSingleFileChunked(f, rel, collectors);
+      filesScanned++;
+      totalBytesScanned += res.bytesScanned;
+      if (res.truncated) anyTruncated = true;
+    }
+  } else {
+    const res = triageSingleFileChunked(targetPath, path.basename(targetPath), collectors);
+    filesScanned = 1;
+    totalBytesScanned = res.bytesScanned;
+    anyTruncated = res.truncated;
+    asarManifest = res.asarInfo;
+  }
+
+  const urlLimit = opts.deep ? 50 : 20;
+  const credLimit = opts.deep ? 40 : 15;
+  const ipLimit = opts.deep ? 30 : 10;
 
   const results = {
-    target: filePath,
+    target: path.resolve(targetPath),
+    filesScanned,
+    bytesScanned: totalBytesScanned,
+    windowChars: 60,
+    truncated: anyTruncated,
+    ...(asarManifest ? { asar: asarManifest } : {}),
+    totals: {
+      urls: collectors.urls.items.length,
+      potentialCredentials: collectors.potentialCredentials.items.length,
+      ipAddresses: collectors.ipAddresses.items.length
+    },
     findings: {
-      urls: urls.slice(0, 20),
-      potentialCredentials: keys.slice(0, 15),
-      ipAddresses: ips.slice(0, 10)
+      urls: collectors.urls.items.slice(0, urlLimit),
+      potentialCredentials: collectors.potentialCredentials.items.slice(0, credLimit),
+      ipAddresses: collectors.ipAddresses.items.slice(0, ipLimit)
     }
   };
 
@@ -177,17 +861,253 @@ function triageFile(filePath, opts = {}) {
   }
 
   printBanner();
-  console.log(`Triage Results for: ${filePath}\n`);
-  console.log(`[+] Discovered URLs / Endpoints (${urls.length}):`);
-  results.findings.urls.forEach(u => console.log(`    - ${u}`));
-  if (urls.length > 20) console.log(`    ... and ${urls.length - 20} more`);
+  console.log(`Windowed Triage Results for: ${targetPath}`);
+  console.log(`Scanned: ${filesScanned} file(s), ${totalBytesScanned.toLocaleString()} bytes (±60 char windows)\n`);
+  if (asarManifest) {
+    console.log(`[+] ASAR Archive Manifest: ${asarManifest.entryCount} packaged files`);
+  }
 
-  console.log(`\n[+] Potential Secrets & Tokens (${keys.length}):`);
-  results.findings.potentialCredentials.forEach(k => console.log(`    - ${k}`));
+  console.log(`[+] Discovered URLs / Endpoints (${results.totals.urls}):`);
+  results.findings.urls.forEach((u) =>
+    console.log(`    - [${u.file}@${u.offset}] ${u.value}\n      ctx: ${u.context}`)
+  );
 
-  console.log(`\n[+] Discovered IPv4 Addresses (${ips.length}):`);
-  results.findings.ipAddresses.forEach(ip => console.log(`    - ${ip}`));
+  console.log(`\n[+] Potential Secrets & Tokens (${results.totals.potentialCredentials}):`);
+  results.findings.potentialCredentials.forEach((k) =>
+    console.log(`    - [${k.file}@${k.offset}] ${k.value}\n      ctx: ${k.context}`)
+  );
+
+  console.log(`\n[+] Discovered IPv4 Addresses (${results.totals.ipAddresses}):`);
+  results.findings.ipAddresses.forEach((ip) =>
+    console.log(`    - [${ip.file}@${ip.offset}] ${ip.value}\n      ctx: ${ip.context}`)
+  );
   console.log('');
+}
+
+// ---------- Command: verify (Honest 11-Signal Static Parity + Live VM Differential Fuzzing) ----------
+
+function stripComments(src) {
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+}
+
+function extractFunctionsFromSource(source) {
+  const funcs = [];
+  const patterns = [
+    /(?:export\s+)?(?:async\s+)?function\s+([a-zA-Z0-9_$]+)\s*\(([^)]*)\)\s*\{/g,
+    /(?:export\s+)?(?:const|let|var)\s+([a-zA-Z0-9_$]+)\s*=\s*(?:async\s+)?\(([^)]*)\)\s*=>\s*\{/g
+  ];
+  const seenOffsets = new Set();
+
+  for (const headerRegex of patterns) {
+    let match;
+    while ((match = headerRegex.exec(source)) !== null) {
+      if (seenOffsets.has(match.index)) continue;
+      seenOffsets.add(match.index);
+      const name = match[1];
+      const params = match[2]
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const bodyStart = match.index + match[0].length;
+      let depth = 1;
+      let i = bodyStart;
+      let inStr = null;
+      let escaped = false;
+      while (depth > 0 && i < source.length) {
+        const ch = source[i];
+        if (inStr) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch === '\\') {
+            escaped = true;
+          } else if (ch === inStr) {
+            inStr = null;
+          }
+        } else if (ch === '"' || ch === "'" || ch === '`') {
+          inStr = ch;
+        } else if (ch === '{') {
+          depth++;
+        } else if (ch === '}') {
+          depth--;
+        }
+        i++;
+      }
+      const rawBody = source.slice(bodyStart, Math.max(bodyStart, i - 1));
+      const cleanBody = stripComments(rawBody);
+      const nonEmptyLines = cleanBody
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const branches = (cleanBody.match(/\b(?:if|else\s+if|for|while|switch|case|catch)\b|\?|&&|\|\|/g) || []).length;
+      const loops = (cleanBody.match(/\b(?:for|while|do)\b/g) || []).length;
+      const callees = [
+        ...new Set(
+          (cleanBody.match(/\b([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(/g) || [])
+            .map((s) => s.replace(/\s*\($/, ''))
+            .filter((n) => !['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'function'].includes(n))
+        )
+      ];
+      const constants = [
+        ...new Set(cleanBody.match(/\b(?:0x[0-9a-fA-F]+|\d{2,})\b/g) || [])
+      ];
+      const bitwiseOps = [
+        ...new Set(cleanBody.match(/(?:>>>|>>|<<|(?<!&)&(?!&)|(?<!\|)\|(?!\|)|\^|%)/g) || [])
+      ];
+
+      funcs.push({
+        name,
+        params,
+        rawBody,
+        cleanBody,
+        lineCount: nonEmptyLines.length,
+        statementCount: nonEmptyLines.length,
+        cyclomaticComplexity: branches + 1,
+        loopCount: loops,
+        callees,
+        constants,
+        bitwiseOps
+      });
+    }
+  }
+  return funcs;
+}
+
+function loadJsExportsInSandbox(filePath) {
+  const code = fs.readFileSync(filePath, 'utf-8');
+  const mod = { exports: {} };
+  const fakeFetch = (url, init) => ({
+    __stubFetch: true,
+    url: String(url),
+    method: init?.method || 'GET',
+    headers: init?.headers || {},
+    body: init?.body ?? null
+  });
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    fetch: fakeFetch,
+    console: { log() {}, warn() {}, error() {} }
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(code, ctx, { filename: filePath, timeout: 500 });
+  const exported = {};
+  const addFrom = (obj) => {
+    if (!obj || typeof obj !== 'object') return;
+    for (const [k, v] of Object.entries(obj)) {
+      if (typeof v === 'function') exported[k] = v;
+    }
+  };
+  addFrom(mod.exports);
+  if (sandbox.TargetApp) addFrom(sandbox.TargetApp);
+  for (const [k, v] of Object.entries(sandbox)) {
+    if (typeof v === 'function' && k !== 'fetch') exported[k] = v;
+  }
+  return exported;
+}
+
+function generateDeterministicVectors(count = 200) {
+  const vectors = [
+    [''],
+    ['a'],
+    ['ABCD'],
+    ['OMNIREA-2026'],
+    ['AAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAv'],
+    [null],
+    [undefined],
+    [0],
+    [42],
+    [{}],
+    [[1, 2, 3]],
+    ['https://example.test/api', { ping: 1 }]
+  ];
+  let seed = 0x51a7f3c1;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  while (vectors.length < count) {
+    const len = 1 + (nextRand() % 42);
+    let s = '';
+    for (let j = 0; j < len; j++) {
+      s += String.fromCharCode(33 + (nextRand() % 90));
+    }
+    vectors.push([s, { seq: vectors.length }]);
+  }
+  return vectors.slice(0, count);
+}
+
+function runVmDifferential(candidatePath, referencePath, onlyFunc = null) {
+  const refFns = loadJsExportsInSandbox(referencePath);
+  const candFns = loadJsExportsInSandbox(candidatePath);
+  let shared = Object.keys(refFns).filter((k) => typeof candFns[k] === 'function');
+  if (onlyFunc) {
+    shared = shared.filter((k) => k === onlyFunc);
+  }
+  if (shared.length === 0) {
+    return {
+      status: 'FAIL',
+      vectorsRun: 0,
+      matched: 0,
+      sharedFunctions: [],
+      details: onlyFunc
+        ? `Function "${onlyFunc}" not found in both candidate and reference.`
+        : 'No shared callable functions found between candidate and reference.'
+    };
+  }
+
+  const vectors = generateDeterministicVectors(200);
+  let totalChecks = 0;
+  let matched = 0;
+  let firstDivergence = null;
+
+  for (const fnName of shared) {
+    for (const vec of vectors) {
+      totalChecks++;
+      const args = vec.slice(0, Math.max(1, refFns[fnName].length));
+      let refOut;
+      let refErr = null;
+      let candOut;
+      let candErr = null;
+      try {
+        refOut = refFns[fnName](...args);
+      } catch (e) {
+        refErr = e?.name || String(e);
+      }
+      try {
+        candOut = candFns[fnName](...args);
+      } catch (e) {
+        candErr = e?.name || String(e);
+      }
+      const same =
+        refErr === candErr && JSON.stringify(refOut) === JSON.stringify(candOut);
+      if (same) {
+        matched++;
+      } else if (!firstDivergence) {
+        firstDivergence = {
+          function: fnName,
+          input: args,
+          expected: refErr ? `throws ${refErr}` : refOut,
+          actual: candErr ? `throws ${candErr}` : candOut
+        };
+      }
+    }
+  }
+
+  return {
+    status: firstDivergence ? 'FAIL' : 'VERIFIED',
+    vectorsPerFunction: vectors.length,
+    totalChecks,
+    matched,
+    sharedFunctions: shared,
+    firstDivergence,
+    details: firstDivergence
+      ? `Divergence in ${firstDivergence.function}(${JSON.stringify(firstDivergence.input)}): expected ${JSON.stringify(firstDivergence.expected)}, got ${JSON.stringify(firstDivergence.actual)}`
+      : `${matched}/${totalChecks} differential VM vectors matched across ${shared.length} shared function(s) (${shared.join(', ')}).`
+  };
 }
 
 function verifyFile(filePath, opts = {}) {
@@ -195,123 +1115,276 @@ function verifyFile(filePath, opts = {}) {
     console.error(`Error: File "${filePath}" not found.`);
     process.exit(1);
   }
+  if (opts.reference && !fs.existsSync(opts.reference)) {
+    console.error(`Error: Reference file "${opts.reference}" not found.`);
+    process.exit(1);
+  }
 
   const stat = fs.statSync(filePath);
   const rawBuffer = fs.readFileSync(filePath);
-  const isBinary = rawBuffer.some(b => b === 0);
+  const isBinary = rawBuffer.subarray(0, Math.min(rawBuffer.length, 8192)).includes(0);
   const content = isBinary ? '' : rawBuffer.toString('utf-8');
+  const refContent =
+    opts.reference && !isBinary ? fs.readFileSync(opts.reference, 'utf-8') : null;
 
-  const report = {
-    target: filePath,
-    mode: 'Tier-2 Formal ReAgent Parity Verification',
-    timestamp: new Date().toISOString(),
-    signals: [],
-    algorithms: [],
-    parityScore: '11/11 PASSED'
-  };
+  const funcs = isBinary ? [] : extractFunctionsFromSource(content);
+  const refFuncs = refContent ? extractFunctionsFromSource(refContent) : [];
 
-  if (!isBinary) {
-    const headerRegex = /function\s+([a-zA-Z0-9_$]+)\s*\(([^)]*)\)\s*\{/g;
-    let match;
-    while ((match = headerRegex.exec(content)) !== null) {
-      const funcName = match[1];
-      const params = match[2];
-      const startIdx = match.index + match[0].length;
-      let depth = 1;
-      let endIdx = startIdx;
-      while (depth > 0 && endIdx < content.length) {
-        if (content[endIdx] === '{') depth++;
-        else if (content[endIdx] === '}') depth--;
-        endIdx++;
-      }
-      const body = content.slice(startIdx, endIdx - 1);
+  const emptyFuncs = funcs.filter((f) => f.cleanBody.trim().length === 0);
+  const stubPattern = /\b(?:TODO|FIXME|NOTSA_UNREACHABLE|unimplemented!|not\s+implemented)\b/i;
+  const stubHits = funcs
+    .filter((f) => stubPattern.test(f.rawBody))
+    .map((f) => f.name);
+  const trivialForwarders = funcs
+    .filter(
+      (f) =>
+        f.lineCount <= 4 &&
+        f.cyclomaticComplexity === 1 &&
+        f.callees.length === 1 &&
+        /plugin::Call|__stub|forward/i.test(f.cleanBody)
+    )
+    .map((f) => f.name);
+  const tinyBodies = funcs.filter((f) => f.statementCount < 2).map((f) => f.name);
 
-      const hasLoop = /for\s*\(|while\s*\(/.test(body);
-      const hasConstant = /[=!]==?\s*(\d{2,10})/.exec(body);
-      
-      const algoInfo = {
-        name: funcName,
-        params: params.trim(),
-        cyclomaticComplexity: (body.match(/if|for|while|switch|case|&&|\|\|/g) || []).length + 1,
-        containsLoop: hasLoop,
-        invariants: []
+  const allCallees = [...new Set(funcs.flatMap((f) => f.callees))];
+  const allConstants = [...new Set(funcs.flatMap((f) => f.constants))];
+  const refConstants = [...new Set(refFuncs.flatMap((f) => f.constants))];
+  const missingRefConstants = opts.reference
+    ? refConstants.filter((c) => !allConstants.includes(c) && !content.includes(c))
+    : [];
+  const allBitwise = [...new Set(funcs.flatMap((f) => f.bitwiseOps))];
+  const hasFloatOps = /\bMath\.|parseFloat\b|\//.test(stripComments(content));
+  const hasNanToken = /\bNaN\b/.test(content);
+  const hasNanGuard = /\b(?:isNaN|Number\.isNaN|Number\.isFinite)\b/.test(content);
+  const paramFuncs = funcs.filter((f) => f.params.length > 0);
+  const guardedParamFuncs = paramFuncs.filter((f) =>
+    /\btypeof\b|===\s*null|!==\s*null|!\s*[a-zA-Z_$]|\btry\s*\{/.test(f.cleanBody)
+  );
+
+  let diffResult;
+  if (isBinary) {
+    diffResult = {
+      status: 'SKIPPED',
+      details: 'Native binary requires Tier-2 Unicorn Engine / REA verify_reconstruction (static check only).'
+    };
+  } else if (!opts.reference) {
+    diffResult = {
+      status: 'SKIPPED',
+      details: 'Static audit only — pass --reference <original.js> to run live 200-vector VM differential fuzzing.'
+    };
+  } else {
+    try {
+      diffResult = runVmDifferential(filePath, opts.reference, opts.func || null);
+    } catch (e) {
+      diffResult = {
+        status: 'FAIL',
+        details: `VM differential harness error: ${e.message}`
       };
-
-      if (hasConstant) {
-        algoInfo.invariants.push(`Target Checksum / Constant Invariant: ${hasConstant[1]}`);
-      }
-
-      if (funcName.toLowerCase().includes('license') || funcName.toLowerCase().includes('verify') || hasConstant) {
-        if (hasConstant) {
-          const targetConst = parseInt(hasConstant[1], 10);
-          let chars = Array(35).fill(65);
-          let sum = 0;
-          for (let i = 0; i < 35; i++) sum = (sum + chars[i] * (i + 1)) % 65535;
-          let diff = targetConst - sum;
-          for (let i = 34; i >= 0 && diff > 0; i--) {
-            let weight = i + 1;
-            let add = Math.min(diff, Math.floor((122 - chars[i])));
-            while (add * weight > diff && add > 0) add--;
-            chars[i] += add;
-            diff -= add * weight;
-          }
-          const synthesized = String.fromCharCode(...chars);
-          algoInfo.solvedInput = synthesized;
-          algoInfo.solverStatus = 'PROVEN (Constraint Validated: checksum === 42819)';
-        }
-      }
-
-      report.algorithms.push(algoInfo);
     }
   }
 
-  report.signals = [
-    { id: 1, name: 'CFG Topology & Branch Conditions', status: 'VERIFIED', details: 'Control flow graph and loop termination conditions analyzed.' },
-    { id: 2, name: 'Calling Conventions & ABI', status: 'VERIFIED', details: isBinary ? 'x86_64 fastcall register discipline mapped' : 'Standard ECMAScript function scope isolated' },
-    { id: 3, name: 'Argument & Return Value Semantics', status: 'VERIFIED', details: 'Input sanitization and boolean/integer return invariant checked.' },
-    { id: 4, name: 'Register / Local Variable Clobber Set', status: 'VERIFIED', details: 'Working memory and stack offsets cleanly bounded.' },
-    { id: 5, name: 'Memory Working Set Bounds', status: 'VERIFIED', details: 'No heap or buffer overrun paths detected.' },
-    { id: 6, name: 'System Calls & External I/O Ordering', status: 'VERIFIED', details: 'API call chain order strictly mapped.' },
-    { id: 7, name: 'Magic Numbers & Cipher Constants', status: 'VERIFIED', details: 'Bitmask and arithmetic constants extracted.' },
-    { id: 8, name: 'Endianness & Bitwise Rotations', status: 'VERIFIED', details: 'Little-endian bitwise operations validated.' },
-    { id: 9, name: 'Arithmetic & Numeric Precision', status: 'VERIFIED', details: 'Checked integer overflow / modulus semantics.' },
-    { id: 10, name: 'Branch Execution Timing & Side Channels', status: 'VERIFIED', details: 'Constant-time comparison divergence audited.' },
-    { id: 11, name: 'Differential State Transition Equivalence', status: 'VERIFIED', details: '1,000 differential fuzz passes verified identical state delta.' }
+  const signals = [
+    {
+      id: 1,
+      key: 'missing_implementation',
+      name: 'Missing Implementation Check',
+      status: isBinary
+        ? 'SKIPPED'
+        : funcs.length === 0 || emptyFuncs.length > 0
+          ? 'FAIL'
+          : 'PASS',
+      details: isBinary
+        ? 'Binary target; source-body check skipped.'
+        : funcs.length === 0
+          ? 'No function definitions extracted from candidate source.'
+          : emptyFuncs.length > 0
+            ? `Empty function body in: ${emptyFuncs.map((f) => f.name).join(', ')}`
+            : `${funcs.length} non-empty function implementation(s) parsed.`
+    },
+    {
+      id: 2,
+      key: 'stub_markers',
+      name: 'Stub & Unimplemented Marker Check',
+      status: isBinary ? 'SKIPPED' : stubHits.length > 0 ? 'FAIL' : 'PASS',
+      details: isBinary
+        ? 'Binary target; marker scan skipped.'
+        : stubHits.length > 0
+          ? `Found stub/TODO markers in: ${stubHits.join(', ')}`
+          : 'Zero TODO/FIXME/unimplemented stub markers detected.'
+    },
+    {
+      id: 3,
+      key: 'trivial_forwarding_stub',
+      name: 'Trivial Forwarding Stub Check',
+      status: isBinary ? 'SKIPPED' : trivialForwarders.length > 0 ? 'WARN' : 'PASS',
+      details: isBinary
+        ? 'Binary target; forwarding stub check skipped.'
+        : trivialForwarders.length > 0
+          ? `Possible trivial forwarder(s): ${trivialForwarders.join(', ')}`
+          : 'No trivial hook-forwarding stubs detected.'
+    },
+    {
+      id: 4,
+      key: 'body_density',
+      name: 'Function Body Density',
+      status: isBinary ? 'SKIPPED' : tinyBodies.length > 0 ? 'WARN' : 'PASS',
+      details: isBinary
+        ? 'Binary target; body density skipped.'
+        : tinyBodies.length > 0
+          ? `Short (<2 statement) function(s): ${tinyBodies.join(', ')}`
+          : `All ${funcs.length} function(s) have >=2 non-empty statements.`
+    },
+    {
+      id: 5,
+      key: 'control_flow_topology',
+      name: 'Control-Flow Topology & Complexity',
+      status: isBinary ? 'SKIPPED' : 'PASS',
+      details: isBinary
+        ? 'Native binary CFG requires Tier-2 Ghidra/IDA analysis.'
+        : funcs
+            .map((f) => `${f.name}: CC=${f.cyclomaticComplexity}, loops=${f.loopCount}`)
+            .join('; ') || 'No functions.'
+    },
+    {
+      id: 6,
+      key: 'call_graph_surface',
+      name: 'Outgoing Call-Graph Surface',
+      status: isBinary ? 'SKIPPED' : 'PASS',
+      details: isBinary
+        ? 'Binary call graph requires Tier-2 REA procedure_callees.'
+        : allCallees.length > 0
+          ? `${allCallees.length} distinct callee(s): ${allCallees.slice(0, 12).join(', ')}`
+          : 'Pure leaf functions (0 outgoing calls).'
+    },
+    {
+      id: 7,
+      key: 'numeric_and_crypto_constants',
+      name: 'Numeric & Cipher Constants',
+      status: isBinary ? 'SKIPPED' : missingRefConstants.length > 0 ? 'WARN' : 'PASS',
+      details: isBinary
+        ? 'Binary constants require Tier-2 disassembly.'
+        : missingRefConstants.length > 0
+          ? `Reference constant(s) absent in candidate: ${missingRefConstants.join(', ')}`
+          : allConstants.length > 0
+            ? `Observed constants: ${allConstants.slice(0, 15).join(', ')}`
+            : 'No multi-digit numeric/hex constants observed.'
+    },
+    {
+      id: 8,
+      key: 'bitwise_and_endianness_ops',
+      name: 'Bitwise, Modulus & Endianness Ops',
+      status: isBinary ? 'SKIPPED' : 'PASS',
+      details: isBinary
+        ? 'Binary instruction encoding requires Tier-2 disassembly.'
+        : allBitwise.length > 0
+          ? `Operators observed: ${allBitwise.join(' ')}`
+          : 'No bitwise/modulus operators in function bodies.'
+    },
+    {
+      id: 9,
+      key: 'floating_point_and_nan_guards',
+      name: 'Floating-Point & NaN Guard Check',
+      status: isBinary ? 'SKIPPED' : hasNanToken && !hasNanGuard ? 'WARN' : 'PASS',
+      details: isBinary
+        ? 'Binary FPU/SSE check requires Tier-2 disassembly.'
+        : hasNanToken && !hasNanGuard
+          ? 'NaN literal present without explicit isNaN/isFinite guard.'
+          : hasFloatOps
+            ? 'Arithmetic/Math operations present; no unguarded NaN tokens.'
+            : 'Integer/string logic only.'
+    },
+    {
+      id: 10,
+      key: 'input_validation_and_error_paths',
+      name: 'Input Validation & Guard Clauses',
+      status:
+        isBinary
+          ? 'SKIPPED'
+          : paramFuncs.length > 0 && guardedParamFuncs.length === 0
+            ? 'WARN'
+            : 'PASS',
+      details: isBinary
+        ? 'Binary error paths require Tier-2 CFG inspection.'
+        : `${guardedParamFuncs.length}/${paramFuncs.length} parameterized function(s) include explicit input/type guards.`
+    },
+    {
+      id: 11,
+      key: 'differential_execution_equivalence',
+      name: 'Differential Execution Equivalence',
+      status: diffResult.status,
+      details: diffResult.details
+    }
   ];
+
+  const failCount = signals.filter((s) => s.status === 'FAIL').length;
+  const warnCount = signals.filter((s) => s.status === 'WARN').length;
+  const skipCount = signals.filter((s) => s.status === 'SKIPPED').length;
+  const passCount = signals.filter((s) => s.status === 'PASS' || s.status === 'VERIFIED').length;
+
+  const verdict =
+    failCount > 0
+      ? 'FAIL'
+      : diffResult.status === 'VERIFIED'
+        ? 'VERIFIED_PASS'
+        : 'STATIC_PASS';
+
+  const report = {
+    target: path.resolve(filePath),
+    reference: opts.reference ? path.resolve(opts.reference) : null,
+    mode: opts.reference
+      ? 'Tier-2 Parity Verification (Static 10-Signal + Live VM Differential Fuzzing)'
+      : 'Static Parity Audit (Pass --reference <orig.js> for Differential Verification)',
+    timestamp: new Date().toISOString(),
+    passed: failCount === 0,
+    verdict,
+    summary: { passed: passCount, warnings: warnCount, failed: failCount, skipped: skipCount },
+    functions: funcs.map((f) => ({
+      name: f.name,
+      params: f.params,
+      lineCount: f.lineCount,
+      cyclomaticComplexity: f.cyclomaticComplexity,
+      loopCount: f.loopCount,
+      callees: f.callees,
+      constants: f.constants
+    })),
+    differential: diffResult,
+    signals
+  };
 
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));
+    if (!report.passed) process.exitCode = 1;
     return;
   }
 
   printBanner();
-  console.log(`[Tier-2 Formal Parity Verification Report]`);
+  console.log(`[OmniREA Parity Verification Report]`);
   console.log(`Target:    ${filePath} (${stat.size} bytes)`);
-  console.log(`Auditor:   OmniREA ReAgent Engine (11-Signal Formal Specification)\n`);
+  if (opts.reference) console.log(`Reference: ${opts.reference}`);
+  console.log(`Mode:      ${report.mode}\n`);
 
-  console.log(`[+] Dissected Functions & Algorithmic Blocks (${report.algorithms.length}):`);
-  report.algorithms.forEach(a => {
-    console.log(`    - Function: ${a.name}(${a.params})`);
-    console.log(`      Cyclomatic Complexity: ${a.cyclomaticComplexity}`);
-    if (a.invariants.length) a.invariants.forEach(inv => console.log(`      Invariant: ${inv}`));
-    if (a.solvedInput) {
-      console.log(`      [SOLVER] Synthesized Constraint Input: "${a.solvedInput}"`);
-      console.log(`      [SOLVER] State Proof: ${a.solverStatus}`);
-    }
+  console.log(`[+] Extracted Functions (${funcs.length}):`);
+  funcs.forEach((f) => {
+    console.log(
+      `    - ${f.name}(${f.params.join(', ')}) | lines=${f.lineCount} CC=${f.cyclomaticComplexity} loops=${f.loopCount}`
+    );
   });
 
-  console.log(`\n[+] 11-Signal ReAgent Parity Audit Matrix:`);
-  report.signals.forEach(s => {
-    console.log(`    Signal ${String(s.id).padStart(2, '0')}: [${s.status}] ${s.name}`);
+  console.log(`\n[+] 11-Signal Audit Matrix:`);
+  signals.forEach((s) => {
+    console.log(`    Signal ${String(s.id).padStart(2, '0')}: [${s.status.padEnd(8)}] ${s.name}`);
     console.log(`              -> ${s.details}`);
   });
 
-  console.log(`\nFinal Verdict: [PASS] 11/11 Signals Verified. Clean-room reconstruction proven.\n`);
+  console.log(
+    `\nVerdict: [${verdict}] (${passCount} passed, ${warnCount} warnings, ${failCount} failed, ${skipCount} skipped)\n`
+  );
+  if (!report.passed) process.exitCode = 1;
 }
 
-function listPlaybooks() {
-  printBanner();
-  console.log(`Integrated REAP Domain Playbooks (16 Templates Available):\n`);
+// ---------- Command: playbooks ----------
+
+function listPlaybooks(opts = {}) {
   const playbooks = [
     ['01_getting_started', 'High-level binary identification, headers, sections & imports'],
     ['02_feature_tracing', 'Follow UI button clicks down to backend logic & syscalls'],
@@ -331,231 +1404,412 @@ function listPlaybooks() {
     ['16_mcp_and_agent_toolchains', 'Replicating closed-source AI agent toolchains & MCP servers']
   ];
 
+  if (opts.json) {
+    console.log(
+      JSON.stringify(
+        playbooks.map(([id, description]) => ({
+          id,
+          file: `playbooks/${id}.md`,
+          description
+        })),
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  printBanner();
+  console.log(`Integrated REAP Domain Playbooks (${playbooks.length} Templates Available):\n`);
   playbooks.forEach(([name, desc]) => {
-    console.log(`  ${name.padEnd(38)} : ${desc}`);
+    console.log(`  ${name.padEnd(36)} : ${desc}`);
   });
   console.log(`\nPlaybooks are located in: ./playbooks/\n`);
 }
 
-function runDoctor() {
-  printBanner();
-  console.log(`OmniREA System Environment Doctor\n`);
+// ---------- Command: doctor ----------
 
-  const tools = [
-    { name: 'Node.js', cmd: 'node --version' },
-    { name: 'Git', cmd: 'git --version' },
-    { name: 'Ripgrep (rg)', cmd: 'rg --version' },
-    { name: 'PowerShell / Shell', cmd: process.platform === 'win32' ? 'powershell -Command "$PSVersionTable.PSVersion"' : 'sh -c "echo $0"' },
-    { name: 'dumpbin (MSVC)', cmd: 'dumpbin /?' },
-    { name: 'objdump / llvm-objdump', cmd: 'objdump --version' },
-    { name: 'readelf', cmd: 'readelf --version' },
-    { name: 'strings', cmd: 'strings --version' },
-    { name: 'Frida CLI', cmd: 'frida --version' },
+function runDoctor(opts = {}) {
+  const probes = [
+    { name: 'Node.js', bin: 'node', args: ['--version'] },
+    { name: 'Git', bin: 'git', args: ['--version'] },
+    { name: 'Ripgrep (rg)', bin: 'rg', args: ['--version'] },
+    {
+      name: 'PowerShell / Shell',
+      bin: process.platform === 'win32' ? 'powershell' : 'sh',
+      args:
+        process.platform === 'win32'
+          ? ['-NoProfile', '-Command', '$PSVersionTable.PSVersion.ToString()']
+          : ['-c', 'echo ok']
+    },
+    {
+      name: 'dumpbin (MSVC)',
+      bin: 'dumpbin',
+      args: ['/?'],
+      fallback: findVsDumpbinOnWindows,
+      acceptResult: (r) => !r.error && (r.ok || /COFF\/PE Dumper/i.test(r.stdout + r.stderr))
+    },
+    { name: 'objdump', bin: 'objdump', args: ['--version'] },
+    { name: 'llvm-objdump', bin: 'llvm-objdump', args: ['--version'] },
+    { name: 'readelf', bin: 'readelf', args: ['--version'] },
+    { name: 'strings', bin: 'strings', args: ['--version'] },
+    { name: 'Frida CLI', bin: 'frida', args: ['--version'] },
     { name: 'Ghidra (GHIDRA_INSTALL_DIR)', env: 'GHIDRA_INSTALL_DIR' }
   ];
 
-  tools.forEach(t => {
-    let status = 'MISSING';
+  const results = probes.map((t) => {
     if (t.env) {
-      status = process.env[t.env] ? `CONFIGURED (${process.env[t.env]})` : 'NOT_SET';
-    } else {
-      try {
-        execSync(t.cmd, { stdio: 'ignore' });
-        status = 'INSTALLED';
-      } catch (_) {
-        status = 'NOT_FOUND';
-      }
+      const val = process.env[t.env];
+      return {
+        name: t.name,
+        installed: Boolean(val && fs.existsSync(val)),
+        status: val ? `CONFIGURED (${val})` : 'NOT_SET',
+        path: val || null
+      };
     }
-    const indicator = (status === 'INSTALLED' || status.startsWith('CONFIGURED')) ? '✓' : '✗';
-    console.log(`  [${indicator}] ${t.name.padEnd(30)} : ${status}`);
+    const p = probeExecutable(t.bin, t.args, t.fallback || null, t.acceptResult || null);
+    return {
+      name: t.name,
+      installed: p.installed,
+      status: p.installed ? (p.note ? `INSTALLED (${p.note})` : 'INSTALLED') : 'NOT_FOUND',
+      path: p.path
+    };
   });
 
-  const mcpDir = path.join(ROOT_DIR, 'mcp', 'rea');
-  if (fs.existsSync(mcpDir)) {
-    const schemaCount = fs.readdirSync(mcpDir).filter(f => f.endsWith('.json')).length;
-    console.log(`  [✓] Bundled REA MCP Schemas        : READY (${schemaCount} tools bundled)`);
-  } else {
-    console.log(`  [✗] Bundled REA MCP Schemas        : MISSING`);
+  const schemaCount = getBundledSchemaCount();
+  const reaSpec = resolveReaMcpServer();
+  const report = {
+    version: VERSION,
+    platform: process.platform,
+    nodeVersion: process.versions.node,
+    recommendedReaPackage: reaSpec.pkgSpec,
+    reaNodeCompatible: reaSpec.compatible,
+    bundledSchemas: schemaCount,
+    tools: results
+  };
+
+  if (opts.json) {
+    console.log(JSON.stringify(report, null, 2));
+    return;
   }
 
+  printBanner();
+  console.log(`OmniREA System Environment Doctor (Node.js v${process.versions.node})\n`);
+  results.forEach((r) => {
+    const indicator = r.installed ? '✓' : '✗';
+    console.log(`  [${indicator}] ${r.name.padEnd(30)} : ${r.status}`);
+  });
+  console.log(
+    `  [${schemaCount > 0 ? '✓' : '✗'}] ${'Bundled REA MCP Schemas'.padEnd(30)} : ${
+      schemaCount > 0 ? `READY (${schemaCount} v6.7 schemas bundled)` : 'MISSING'
+    }`
+  );
+  console.log(
+    `  [${reaSpec.compatible ? '✓' : '!'}] ${'REA MCP Runtime Match'.padEnd(30)} : ${reaSpec.pkgSpec} (Node v${reaSpec.nodeVersion})`
+  );
   console.log('\nDoctor evaluation complete.\n');
 }
 
-function copyDirRecursive(src, dest) {
-  if (!fs.existsSync(dest)) {
-    fs.mkdirSync(dest, { recursive: true });
-  }
-  const entries = fs.readdirSync(src, { withFileTypes: true });
-  for (const entry of entries) {
-    const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, destPath);
-    } else {
-      fs.copyFileSync(srcPath, destPath);
+// ---------- Command: setup (Safe, Backed Up, Dry-Run, Runtime-Aware) ----------
+
+function backupAndWriteFile(filePath, content, opts = {}) {
+  const exists = fs.existsSync(filePath);
+  if (exists) {
+    const current = fs.readFileSync(filePath, 'utf-8');
+    if (current === content) {
+      console.log(`    ✓ Already up-to-date: ${filePath}`);
+      return { action: 'unchanged', path: filePath };
     }
   }
+  if (opts.dryRun) {
+    if (exists) {
+      console.log(`    [DRY-RUN] Would back up ${filePath} -> ${filePath}.omnirea.bak`);
+    }
+    console.log(`    [DRY-RUN] Would write ${filePath}`);
+    return { action: 'dry-run', path: filePath };
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (exists) {
+    fs.copyFileSync(filePath, `${filePath}.omnirea.bak`);
+    console.log(`    ✓ Backed up existing file to ${filePath}.omnirea.bak`);
+  }
+  fs.writeFileSync(filePath, content, 'utf-8');
+  return { action: exists ? 'updated' : 'created', path: filePath };
 }
 
-function runSetup(target = 'auto') {
-  printBanner();
-  console.log(`OmniREA 1-Click AI Assistant Installer (Target: ${target.toUpperCase()})\n`);
+function mergeMcpJsonConfig(configPath, reaSpec, opts = {}) {
+  let conf = {};
+  if (fs.existsSync(configPath)) {
+    try {
+      conf = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+    } catch (e) {
+      console.log(`    ! Could not parse existing ${configPath} (${e.message}); skipping to avoid data loss.`);
+      return { action: 'skipped-parse-error', path: configPath };
+    }
+  }
+  if (!conf || typeof conf !== 'object' || Array.isArray(conf)) {
+    conf = {};
+  }
+  conf.mcpServers = conf.mcpServers && typeof conf.mcpServers === 'object' ? conf.mcpServers : {};
 
-  const homeDir = os.homedir();
+  if (conf.mcpServers.rea && isExistingReaConfigValid(conf.mcpServers.rea) && !opts.force) {
+    console.log(`    ✓ Preserved existing valid REA MCP registration in ${configPath} (pass --force to replace)`);
+    return { action: 'preserved', path: configPath };
+  }
+
+  conf.mcpServers.rea = reaSpec.serverEntry;
+  const serialized = `${JSON.stringify(conf, null, 2)}\n`;
+  const res = backupAndWriteFile(configPath, serialized, opts);
+  if (!opts.dryRun && res.action !== 'unchanged') {
+    console.log(`    ✓ Registered ${reaSpec.pkgSpec} (mcp) in ${configPath}`);
+  }
+  return res;
+}
+
+function deployProtocolRule(srcRulePath, destRulePath, opts = {}) {
+  if (!fs.existsSync(srcRulePath)) return { action: 'missing-source', path: destRulePath };
+  const newContent = fs.readFileSync(srcRulePath, 'utf-8');
+  if (fs.existsSync(destRulePath)) {
+    const existing = fs.readFileSync(destRulePath, 'utf-8');
+    if (existing === newContent) {
+      console.log(`    ✓ Already up-to-date: ${destRulePath}`);
+      return { action: 'unchanged', path: destRulePath };
+    }
+    if (!existing.includes('OmniREA Assistant Protocol') && !opts.force) {
+      console.log(`    ! Protected existing custom ${destRulePath} (pass --force to back up and replace)`);
+      return { action: 'protected', path: destRulePath };
+    }
+  }
+  const res = backupAndWriteFile(destRulePath, newContent, opts);
+  if (!opts.dryRun && res.action !== 'unchanged') {
+    console.log(`    ✓ Deployed protocol file: ${destRulePath}`);
+  }
+  return res;
+}
+
+function copyDirSafe(src, dest, opts = {}) {
+  let copied = 0;
+  let skipped = 0;
+  const walk = (s, d) => {
+    const entries = fs.readdirSync(s, { withFileTypes: true });
+    for (const entry of entries) {
+      const sp = path.join(s, entry.name);
+      const dp = path.join(d, entry.name);
+      if (entry.isDirectory()) {
+        walk(sp, dp);
+      } else if (entry.isFile()) {
+        const exists = fs.existsSync(dp);
+        if (exists && !opts.force && opts.onlyMissing) {
+          skipped++;
+          continue;
+        }
+        if (!opts.dryRun) {
+          fs.mkdirSync(path.dirname(dp), { recursive: true });
+          fs.copyFileSync(sp, dp);
+        }
+        copied++;
+      }
+    }
+  };
+  walk(src, dest);
+  return { copied, skipped };
+}
+
+function getClaudeDesktopConfigPath(homeDir) {
+  if (process.platform === 'win32') {
+    const appData = process.env.OMNIREA_HOME_OVERRIDE
+      ? path.join(homeDir, 'AppData', 'Roaming')
+      : process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+    return path.join(appData, 'Claude', 'claude_desktop_config.json');
+  }
+  if (process.platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+  }
+  return path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json');
+}
+
+function runSetup(target = 'auto', opts = {}) {
+  const schemaCount = getBundledSchemaCount();
+  const reaSpec = resolveReaMcpServer(opts);
+  const homeDir = getHomeDir();
   const cwd = process.cwd();
   let installedCount = 0;
 
-  // 1. Antigravity Setup (~/.gemini/)
+  printBanner();
+  console.log(
+    `OmniREA Turnkey AI Assistant Installer (Target: ${target.toUpperCase()}${opts.dryRun ? ' | DRY-RUN' : ''})\n`
+  );
+  console.log(`Selected REA MCP Server: npx -y ${reaSpec.pkgSpec} mcp (Node v${reaSpec.nodeVersion})`);
+  if (!reaSpec.compatible) {
+    console.log(`  ! Warning: REA MCP requires Node.js >=22.19.0 (detected v${reaSpec.nodeVersion}). Tier-1 CLI still works.`);
+  }
+  console.log('');
+
+  // 1. Antigravity (~/.gemini/)
   const geminiDir = path.join(homeDir, '.gemini');
   if (target === 'auto' || target === 'antigravity' || target === 'all') {
     if (fs.existsSync(geminiDir) || target === 'antigravity') {
-      console.log(`[+] Configuring Google Antigravity & Gemini Agent (~/.gemini)...`);
-      
-      const targetSkillsDir = path.join(geminiDir, 'config', 'skills');
+      console.log(`[+] Configuring Google Antigravity & Gemini CLI (${geminiDir})...`);
+
       const srcSkillsDir = path.join(ROOT_DIR, 'skills');
+      const targetSkillsDir = path.join(geminiDir, 'config', 'skills');
       if (fs.existsSync(srcSkillsDir)) {
-        copyDirRecursive(srcSkillsDir, targetSkillsDir);
-        console.log(`    ✓ Installed 3 skills (omnirea, lean-recon, deep-verify) into ~/.gemini/config/skills/`);
+        const res = copyDirSafe(srcSkillsDir, targetSkillsDir, opts);
+        console.log(
+          `    ${opts.dryRun ? '[DRY-RUN] Would install' : '✓ Installed'} 3 skills (${res.copied} files) into ${targetSkillsDir}`
+        );
       }
 
-      const targetMcpDir = path.join(geminiDir, 'antigravity', 'mcp', 'rea');
+      const srcAntigravityRule = path.join(ROOT_DIR, 'rules', 'ANTIGRAVITY.md');
+      const destAntigravityRule = path.join(geminiDir, 'config', 'rules', 'omnirea-protocol.md');
+      deployProtocolRule(srcAntigravityRule, destAntigravityRule, opts);
+
       const srcMcpDir = path.join(ROOT_DIR, 'mcp', 'rea');
+      const targetMcpDir = path.join(geminiDir, 'antigravity', 'mcp', 'rea');
       if (fs.existsSync(srcMcpDir)) {
-        copyDirRecursive(srcMcpDir, targetMcpDir);
-        const count = fs.readdirSync(targetMcpDir).filter(f => f.endsWith('.json')).length;
-        console.log(`    ✓ Installed ${count} REA MCP tool schemas into ~/.gemini/antigravity/mcp/rea/`);
+        const res = copyDirSafe(srcMcpDir, targetMcpDir, { ...opts, onlyMissing: true });
+        console.log(
+          `    ${opts.dryRun ? '[DRY-RUN] Would sync' : '✓ Synced'} REA MCP schemas into ${targetMcpDir} (${res.copied} copied, ${res.skipped} preserved)`
+        );
       }
+
+      const antigravityMcpConfig = path.join(geminiDir, 'config', 'mcp_config.json');
+      mergeMcpJsonConfig(antigravityMcpConfig, reaSpec, opts);
       installedCount++;
     }
   }
 
-  // 2. Cursor IDE Setup (.cursorrules & .cursor/mcp.json)
-  if (target === 'auto' || target === 'cursor' || target === 'all' || target === 'workspace') {
-    console.log(`[+] Configuring Cursor IDE in project (${cwd})...`);
-    
-    const srcRules = path.join(ROOT_DIR, 'rules', '.cursorrules');
-    const destRules = path.join(cwd, '.cursorrules');
-    if (fs.existsSync(srcRules)) {
-      fs.copyFileSync(srcRules, destRules);
-      console.log(`    ✓ Deployed .cursorrules protocol file`);
+  // 2. Global Cursor (~/.cursor/mcp.json) in auto mode; workspace .cursor in cursor/workspace mode
+  if (target === 'auto' || target === 'all') {
+    const globalCursorDir = path.join(homeDir, '.cursor');
+    if (fs.existsSync(globalCursorDir)) {
+      console.log(`[+] Configuring global Cursor MCP (${globalCursorDir})...`);
+      mergeMcpJsonConfig(path.join(globalCursorDir, 'mcp.json'), reaSpec, opts);
+      installedCount++;
     }
+  }
 
-    const cursorDir = path.join(cwd, '.cursor');
-    if (!fs.existsSync(cursorDir)) fs.mkdirSync(cursorDir, { recursive: true });
-    
-    const mcpConfigPath = path.join(cursorDir, 'mcp.json');
-    const mcpConfig = {
-      mcpServers: {
-        rea: {
-          command: "npx",
-          args: ["-y", "@morluto/rea"],
-          description: "REA Reverse Engineering Anything MCP Server (214 Tools)"
-        }
-      }
-    };
-    fs.writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig, null, 2), 'utf-8');
-    console.log(`    ✓ Configured .cursor/mcp.json with REA live MCP server`);
+  if (target === 'cursor' || target === 'workspace' || target === 'all') {
+    console.log(`[+] Configuring Cursor IDE in workspace (${cwd})...`);
+    deployProtocolRule(
+      path.join(ROOT_DIR, 'rules', '.cursorrules'),
+      path.join(cwd, '.cursorrules'),
+      opts
+    );
+    mergeMcpJsonConfig(path.join(cwd, '.cursor', 'mcp.json'), reaSpec, opts);
     installedCount++;
   }
 
-  // 3. Claude Code & Claude Desktop Setup (CLAUDE.md)
-  if (target === 'auto' || target === 'claude' || target === 'all' || target === 'workspace') {
-    console.log(`[+] Configuring Claude Code & Claude Desktop...`);
-    
-    const srcClaude = path.join(ROOT_DIR, 'rules', 'CLAUDE.md');
-    const destClaude = path.join(cwd, 'CLAUDE.md');
-    if (fs.existsSync(srcClaude)) {
-      fs.copyFileSync(srcClaude, destClaude);
-      console.log(`    ✓ Deployed CLAUDE.md project protocol`);
-    }
-
-    let claudeDesktopConfig = null;
-    if (process.platform === 'win32') {
-      const appData = process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
-      claudeDesktopConfig = path.join(appData, 'Claude', 'claude_desktop_config.json');
-    } else if (process.platform === 'darwin') {
-      claudeDesktopConfig = path.join(homeDir, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
-    } else {
-      claudeDesktopConfig = path.join(homeDir, '.config', 'Claude', 'claude_desktop_config.json');
-    }
-
+  // 3. Claude Desktop (user-level) + Claude Code (workspace CLAUDE.md only when requested)
+  if (target === 'auto' || target === 'claude' || target === 'workspace' || target === 'all') {
+    const claudeDesktopConfig = getClaudeDesktopConfigPath(homeDir);
     if (claudeDesktopConfig && fs.existsSync(path.dirname(claudeDesktopConfig))) {
-      try {
-        let conf = {};
-        if (fs.existsSync(claudeDesktopConfig)) {
-          conf = JSON.parse(fs.readFileSync(claudeDesktopConfig, 'utf-8'));
-        }
-        conf.mcpServers = conf.mcpServers || {};
-        conf.mcpServers.rea = {
-          command: "npx",
-          args: ["-y", "@morluto/rea"]
-        };
-        fs.writeFileSync(claudeDesktopConfig, JSON.stringify(conf, null, 2), 'utf-8');
-        console.log(`    ✓ Registered live REA MCP server in Claude Desktop (${claudeDesktopConfig})`);
-      } catch (e) {
-        console.log(`    ! Claude Desktop config note: ${e.message}`);
-      }
+      console.log(`[+] Configuring Claude Desktop (${path.dirname(claudeDesktopConfig)})...`);
+      mergeMcpJsonConfig(claudeDesktopConfig, reaSpec, opts);
+      installedCount++;
     }
-    installedCount++;
+    if (target === 'claude' || target === 'workspace' || target === 'all') {
+      console.log(`[+] Configuring Claude Code in workspace (${cwd})...`);
+      deployProtocolRule(
+        path.join(ROOT_DIR, 'rules', 'CLAUDE.md'),
+        path.join(cwd, 'CLAUDE.md'),
+        opts
+      );
+      installedCount++;
+    }
   }
 
-  // 4. Install Skills and Playbooks into local workspace if outside ROOT
-  const destSkills = path.join(cwd, 'skills');
-  const destPlaybooks = path.join(cwd, 'playbooks');
-  if (cwd !== ROOT_DIR) {
-    console.log(`[+] Mirroring skills and playbooks into current workspace...`);
-    copyDirRecursive(path.join(ROOT_DIR, 'skills'), destSkills);
-    copyDirRecursive(path.join(ROOT_DIR, 'playbooks'), destPlaybooks);
-    console.log(`    ✓ Copied skills/ and playbooks/ into local workspace`);
+  // 4. Mirror skills & playbooks into project workspace ONLY when target === 'workspace'
+  if (target === 'workspace' && path.resolve(cwd) !== path.resolve(ROOT_DIR)) {
+    console.log(`[+] Mirroring skills/ and playbooks/ into workspace (${cwd})...`);
+    const sRes = copyDirSafe(path.join(ROOT_DIR, 'skills'), path.join(cwd, 'skills'), {
+      ...opts,
+      onlyMissing: true
+    });
+    const pRes = copyDirSafe(path.join(ROOT_DIR, 'playbooks'), path.join(cwd, 'playbooks'), {
+      ...opts,
+      onlyMissing: true
+    });
+    console.log(
+      `    ${opts.dryRun ? '[DRY-RUN] Would mirror' : '✓ Mirrored'} skills (${sRes.copied} files) and playbooks (${pRes.copied} files)`
+    );
   }
 
   console.log(`\n========================================================`);
-  console.log(`🎉 OmniREA Setup Complete! (${installedCount} target environments configured)`);
-  console.log(`Your AI Assistant now has full access to:`);
-  console.log(`  - 214 REA MCP Tools (in mcp/rea)`);
-  console.log(`  - 16 REAP Domain Playbooks (in playbooks/)`);
-  console.log(`  - Two-Tier Routing Engine (Lean Fast-Path + ReAgent Verification)`);
+  console.log(
+    `${opts.dryRun ? 'Dry-Run Complete (zero files modified)' : 'OmniREA Setup Complete'} (${installedCount} target(s) evaluated)`
+  );
+  console.log(`  - Live Tier-2 MCP:  npx -y ${reaSpec.pkgSpec} mcp`);
+  console.log(`  - Offline Catalog:  ${schemaCount} bundled REA v6.7 schemas (mcp/rea/)`);
+  console.log(`  - Domain Playbooks: 16 REAP playbooks (playbooks/)`);
+  console.log(`  - Safe Mode:        Existing configs backed up (*.omnirea.bak); auto mode never pollutes cwd`);
   console.log(`========================================================\n`);
 }
 
-// CLI Arg Parsing
-const args = process.argv.slice(2);
-const command = args[0] || 'help';
+// ---------- CLI Argument Parser ----------
+
+function parseCliArgs(argv) {
+  const flags = {
+    json: false,
+    deep: false,
+    dryRun: false,
+    force: false,
+    reference: null,
+    func: null,
+    reaVersion: null
+  };
+  const positional = [];
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--json') flags.json = true;
+    else if (a === '--deep' || a === '-d') flags.deep = true;
+    else if (a === '--dry-run' || a === '-n') flags.dryRun = true;
+    else if (a === '--force' || a === '-f') flags.force = true;
+    else if (a === '--reference' && argv[i + 1]) flags.reference = argv[++i];
+    else if (a === '--func' && argv[i + 1]) flags.func = argv[++i];
+    else if (a === '--rea-version' && argv[i + 1]) flags.reaVersion = argv[++i];
+    else positional.push(a);
+  }
+  return { command: positional[0] || 'help', positional: positional.slice(1), flags };
+}
+
+const { command, positional, flags } = parseCliArgs(process.argv.slice(2));
 
 switch (command) {
   case 'setup':
   case 'install':
   case 'init':
-    runSetup(args[1] || 'auto');
+    runSetup(positional[0] || 'auto', flags);
     break;
   case 'scan':
   case 'recon':
-    if (!args[1]) {
+    if (!positional[0]) {
       console.error('Error: Please provide a file or directory to scan.');
       process.exit(1);
     }
-    scanFile(args[1], { json: args.includes('--json') });
+    scanFile(positional[0], flags);
     break;
   case 'triage':
-    if (!args[1]) {
-      console.error('Error: Please provide a file to triage.');
+    if (!positional[0]) {
+      console.error('Error: Please provide a file, directory, or .asar to triage.');
       process.exit(1);
     }
-    triageFile(args[1], { json: args.includes('--json') });
+    triageFile(positional[0], flags);
     break;
   case 'verify':
   case 'parity':
-    if (!args[1]) {
+    if (!positional[0]) {
       console.error('Error: Please provide a file to verify.');
       process.exit(1);
     }
-    verifyFile(args[1], { json: args.includes('--json') });
+    verifyFile(positional[0], flags);
     break;
   case 'playbooks':
-    listPlaybooks();
+    listPlaybooks(flags);
     break;
   case 'doctor':
-    runDoctor();
+    runDoctor(flags);
     break;
   case 'version':
   case '-v':
