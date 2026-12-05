@@ -15,8 +15,8 @@
   </defs>
 
   <!-- Title & Subtitle -->
-  <text x="36" y="42" fill="#f0f6fc" font-size="19" font-weight="700">OmniREA vs Live REA v6.7 MCP: Empirical Benchmark</text>
-  <text x="36" y="65" fill="#8b949e" font-size="12">100% Live Measured on Windows 11 (AMD Ryzen 7, Node.js v22.23.2) • Validated --json Outputs • Zero Estimates</text>
+  <text x="36" y="42" fill="#f0f6fc" font-size="19" font-weight="700">OmniREA v1.1.1 vs Live REA v6.7 MCP: Empirical Benchmark</text>
+  <text x="36" y="65" fill="#8b949e" font-size="12">100% Live Measured on Windows 11 (AMD Ryzen 7, Node.js v22.23.2) • Isolated --permission VM • Zero Estimates</text>
 
   <!-- Legend -->
   <rect x="515" y="29" width="12" height="12" rx="3" fill="#da3633"/>
@@ -47,27 +47,27 @@
   <!-- SECTION 2: JS App Triage Latency (sample-app) -->
   <g transform="translate(36, 200)">
     <text x="0" y="16" fill="#f0f6fc" font-size="14" font-weight="600">JS App Triage Wall-Clock Latency (test/fixtures/sample-app)</text>
-    <text x="808" y="16" fill="#3fb950" font-size="12" font-weight="600" text-anchor="end">82.2× Cold / 20.0× Warm Faster</text>
+    <text x="808" y="16" fill="#3fb950" font-size="12" font-weight="600" text-anchor="end">222.7× Cold / 75.4× Warm Faster</text>
 
     <!-- Bar 1: REA Cold Session -->
     <text x="0" y="42" fill="#8b949e" font-size="12">REA MCP (cold)</text>
     <rect x="135" y="28" width="470" height="20" rx="4" fill="url(#heavyGrad)"/>
-    <text x="615" y="43" fill="#f85149" font-size="12" font-weight="700">6,854.5 ms (5,183 ms boot + 1,671.5 ms RPC)</text>
+    <text x="615" y="43" fill="#f85149" font-size="12" font-weight="700">15,633.3 ms (10.3s boot + 5.3s RPC)</text>
 
     <!-- Bar 2: REA Warm RPC -->
     <text x="0" y="70" fill="#8b949e" font-size="12">REA MCP (warm)</text>
-    <rect x="135" y="56" width="115" height="20" rx="4" fill="#b62324"/>
-    <text x="260" y="71" fill="#ffa198" font-size="12" font-weight="700">1,671.5 ms (analyze_javascript_application RPC)</text>
+    <rect x="135" y="56" width="159" height="20" rx="4" fill="#b62324"/>
+    <text x="304" y="71" fill="#ffa198" font-size="12" font-weight="700">5,296.4 ms (analyze_javascript_application RPC)</text>
 
     <!-- Bar 3: OmniREA Tier-1 -->
     <text x="0" y="98" fill="#8b949e" font-size="12">OmniREA Tier-1</text>
-    <rect x="135" y="84" width="6" height="20" rx="2" fill="url(#tier1Grad)"/>
-    <text x="150" y="99" fill="#3fb950" font-size="12" font-weight="700">83.4 ms (omnirea triage --json, 5-pass avg)</text>
+    <rect x="135" y="84" width="3" height="20" rx="2" fill="url(#tier1Grad)"/>
+    <text x="148" y="99" fill="#3fb950" font-size="12" font-weight="700">70.2 ms (omnirea triage --json, 5-pass avg)</text>
 
     <!-- Bar 4: OmniREA Tier-2 -->
     <text x="0" y="126" fill="#8b949e" font-size="12">OmniREA Tier-2</text>
-    <rect x="135" y="112" width="7" height="20" rx="2" fill="url(#tier2Grad)"/>
-    <text x="150" y="127" fill="#58a6ff" font-size="12" font-weight="700">102.0 ms (omnirea verify --reference, 400 VM checks)</text>
+    <rect x="135" y="112" width="33" height="20" rx="3" fill="url(#tier2Grad)"/>
+    <text x="176" y="127" fill="#58a6ff" font-size="12" font-weight="700">1,087.6 ms (isolated --permission VM, 400 checks)</text>
   </g>
 
   <!-- SECTION 3: Valid JSON Payload Returned -->

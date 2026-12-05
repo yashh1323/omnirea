@@ -39,7 +39,7 @@ Most AI reverse engineering setups hit one of two walls:
 
 It wires a **Two-Tier Pipeline**:
 - **Tier 1 (Zero-MCP Fast Path)**: Magic-byte + PE/ELF/Mach-O/ASAR header inspection, Shannon entropy, chunked windowed regex triage (`±60` char context + byte offsets), and cross-platform CLI cheatsheets with **0 upfront MCP schemas**.
-- **Tier 2 (Deep Verification & REA MCP)**: Live `rea-agents` MCP server (`rea-agents@6.7.0` with 213 tools on Node `>=22.19`, or `rea-agents@7.0.0` with 274 tools on Node `>=22.23.4`) paired with an honest **11-signal static + 200-vector `node:vm` differential parity verifier** (`omnirea verify --reference`) and ReAgent Unicorn CPU emulation workflows.
+- **Tier 2 (Deep Verification & REA MCP)**: Live `rea-agents` MCP server (`rea-agents@6.7.0` with 213 tools on Node `>=22.19`, or `rea-agents@7.0.0` with 274 tools on Node `>=22.23.4`) paired with an honest **11-signal static + 200-vector zero-permission `node:vm` differential parity verifier** (`omnirea verify --reference`) and ReAgent Unicorn CPU emulation workflows.
 
 ```mermaid
 flowchart TD
@@ -75,18 +75,18 @@ Measured directly on **Windows 11 (AMD Ryzen 7 7435HS, Node.js v22.23.2)** again
 | :--- | :---: | :---: | :---: |
 | **Upfront Tool Schema Wire Payload** | 3,550,285 B (3.39 MB, 213 tools) | **0 B (0 tools)** | **On-demand only** |
 | **Est. Schema Tokens (@ 4 B/tok)** | ~887,571 (wire) / ~214,245 (input-only) | **0 tokens** | **On-demand only** |
-| **JS App Triage Latency (`sample-app`)** | 6,854.5 ms cold (1,671.5 ms warm RPC) | **83.4 ms** (82.2× cold / 20.0× warm) | **102.0 ms** (400 VM checks) |
+| **JS App Triage Latency (`sample-app`)** | 15,633.3 ms cold (5,296.4 ms warm RPC) | **70.2 ms** (222.7× cold / 75.4× warm) | **1,087.6 ms** (400 VM checks) |
 | **JS Analysis Valid JSON Payload** | 940,831 B (918.8 KB AST graph) | **3,228 B** (99.66% smaller) | **3,778 B** |
-| **PE Binary Check (`cmd.exe` - 332 KB)** | 5,208.2 ms cold (25.2 ms warm RPC, 28,929 B) | **84.6 ms** cold (**1,528 B** JSON) | Escalates on demand |
+| **PE Binary Check (`cmd.exe` - 332 KB)** | 10,367.1 ms cold (30.2 ms warm RPC, 28,929 B) | **66.5 ms** cold (**1,528 B** JSON) | Escalates on demand |
 
 ### 2. Local Micro-Benchmarks (`npm run bench`, 5-pass JSON Averages)
 
 | Operation & Target | Measured Latency (5-pass avg) | Valid JSON Payload | Est. Tokens (@ 4 B/tok) |
 | :--- | :---: | :---: | :---: |
 | **Bundled REA Input Schemas (`mcp/rea/`, 213 files)** | Static disk catalog | 856,979 B (836.9 KB) | ~214,245 |
-| **OmniREA `scan --json` (`cmd.exe`)** | **87.1 ms** | **1,528 B** | ~382 |
-| **OmniREA `triage --json` (`bundle.js`)** | **97.1 ms** | **2,131 B** | ~533 |
-| **OmniREA `verify --reference --json` (400 VM checks)** | **98.6 ms** | **3,778 B** | ~945 |
+| **OmniREA `scan --json` (`cmd.exe`)** | **203.8 ms** | **1,528 B** | ~382 |
+| **OmniREA `triage --json` (`bundle.js`)** | **176.4 ms** | **2,131 B** | ~533 |
+| **OmniREA `verify --reference --json` (400 VM checks)** | **345.0 ms** | **3,778 B** | ~945 |
 
 *Notes: Token estimates use a single transparent `bytes / 4` formula everywhere. Live REA MCP measurements average 3 fresh JSON-RPC stdio sessions; OmniREA measurements average 5 cold subprocess executions validated via `JSON.parse()`.*
 
@@ -213,7 +213,7 @@ omnirea triage ./app.asar --json
 # Honest 11-signal static parity audit (Signal 11 skipped without --reference)
 omnirea verify ./candidate.js --json
 
-# Full 11-signal parity + 200-vector isolated node:vm differential equivalence proof
+# Full 11-signal parity + 200-vector zero-permission node:vm differential equivalence proof
 omnirea verify ./test/fixtures/sample-app/reconstructed.js --reference ./test/fixtures/sample-app/bundle.js --json
 
 # Audit local toolchains (including VS BuildTools dumpbin) & REA Node compatibility

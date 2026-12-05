@@ -9,7 +9,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import vm from 'node:vm';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -17,7 +16,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const REA_COMPAT_VERSION = '6.7.0';
 const REA_LATEST_VERSION = '7.0.0';
 
@@ -472,7 +471,7 @@ function getEscalationPlan(format) {
     },
     ASAR: {
       playbook: 'playbooks/11_electron_and_javascript.md',
-      tier1Commands: ['omnirea triage <file>', 'npx asar list <file>'],
+      tier1Commands: ['omnirea triage <file>', 'npx @electron/asar list <file>'],
       tier2McpTools: ['analyze_javascript_application', 'inspect_electron_fuses', 'trace_javascript_semantics']
     },
     JavaScript: {
@@ -974,39 +973,197 @@ function extractFunctionsFromSource(source) {
   return funcs;
 }
 
-function loadJsExportsInSandbox(filePath) {
-  const code = fs.readFileSync(filePath, 'utf-8');
-  const mod = { exports: {} };
-  const fakeFetch = (url, init) => ({
-    __stubFetch: true,
-    url: String(url),
-    method: init?.method || 'GET',
-    headers: init?.headers || {},
-    body: init?.body ?? null
+const DIFF_WORKER_SOURCE = `
+'use strict';
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+function encodeVectorsJson(vectors) {
+  return JSON.stringify(
+    vectors.map((vec) => vec.map((item) => (item === undefined ? '__OMNIREA_UNDEF__' : item)))
+  );
+}
+
+function initIsolatedModuleVm(userCode) {
+  const ctx = vm.createContext(Object.create(null), {
+    codeGeneration: { strings: false, wasm: false }
   });
-  const sandbox = {
-    module: mod,
-    exports: mod.exports,
-    fetch: fakeFetch,
-    console: { log() {}, warn() {}, error() {} }
-  };
-  sandbox.globalThis = sandbox;
-  sandbox.self = sandbox;
-  const ctx = vm.createContext(sandbox);
-  vm.runInContext(code, ctx, { filename: filePath, timeout: 500 });
-  const exported = {};
-  const addFrom = (obj) => {
-    if (!obj || typeof obj !== 'object') return;
-    for (const [k, v] of Object.entries(obj)) {
-      if (typeof v === 'function') exported[k] = v;
-    }
-  };
-  addFrom(mod.exports);
-  if (sandbox.TargetApp) addFrom(sandbox.TargetApp);
-  for (const [k, v] of Object.entries(sandbox)) {
-    if (typeof v === 'function' && k !== 'fetch') exported[k] = v;
+  const harness = [
+    'var module = { exports: {} };',
+    'var exports = module.exports;',
+    'var globalThis = this;',
+    'var self = this;',
+    'function fetch(url, init) {',
+    '  return {',
+    '    __stubFetch: true,',
+    '    url: String(url),',
+    '    method: (init && init.method) || "GET",',
+    '    headers: (init && init.headers) || {},',
+    '    body: (init && init.body !== undefined) ? init.body : null',
+    '  };',
+    '}',
+    'var console = { log: function(){}, warn: function(){}, error: function(){} };'
+  ].join('\\n');
+
+  const collectMeta = [
+    '(function() {',
+    '  var collected = Object.create(null);',
+    '  function addFrom(obj) {',
+    '    if (!obj || typeof obj !== "object") return;',
+    '    var keys = Object.keys(obj);',
+    '    for (var i = 0; i < keys.length; i++) {',
+    '      var k = keys[i];',
+    '      if (typeof obj[k] === "function") collected[k] = obj[k];',
+    '    }',
+    '  }',
+    '  addFrom(module.exports);',
+    '  if (typeof TargetApp !== "undefined") addFrom(TargetApp);',
+    '  var gKeys = Object.keys(this);',
+    '  for (var gi = 0; gi < gKeys.length; gi++) {',
+    '    var gk = gKeys[gi];',
+    '    if (gk !== "fetch" && gk !== "module" && gk !== "exports" && gk !== "globalThis" && gk !== "self" && gk !== "console") {',
+    '      if (typeof this[gk] === "function") collected[gk] = this[gk];',
+    '    }',
+    '  }',
+    '  this.__omnireaCollected = collected;',
+    '  var fnNames = Object.keys(collected);',
+    '  var meta = Object.create(null);',
+    '  for (var mi = 0; mi < fnNames.length; mi++) {',
+    '    meta[fnNames[mi]] = collected[fnNames[mi]].length;',
+    '  }',
+    '  return JSON.stringify(meta);',
+    '}).call(this);'
+  ].join('\\n');
+
+  vm.runInContext(harness, ctx, { timeout: 300 });
+  vm.runInContext(userCode, ctx, { timeout: 500 });
+  const meta = JSON.parse(vm.runInContext(collectMeta, ctx, { timeout: 300 }));
+  return { ctx, meta };
+}
+
+function executeVectorsInVm(vmState, targetFnNames, encodedVectorsJson) {
+  const runner = [
+    '(function() {',
+    '  var collected = this.__omnireaCollected || Object.create(null);',
+    '  var req = ' + JSON.stringify(targetFnNames) + ';',
+    '  var rawVecs = JSON.parse(' + JSON.stringify(encodedVectorsJson) + ');',
+    '  var results = Object.create(null);',
+    '  for (var fi = 0; fi < req.length; fi++) {',
+    '    var fnName = req[fi];',
+    '    var fn = collected[fnName];',
+    '    var arity = fn ? fn.length : 1;',
+    '    var arr = [];',
+    '    for (var vi = 0; vi < rawVecs.length; vi++) {',
+    '      var rawV = rawVecs[vi];',
+    '      var args = [];',
+    '      var take = Math.max(1, arity);',
+    '      for (var ai = 0; ai < take && ai < rawV.length; ai++) {',
+    '        args.push(rawV[ai] === "__OMNIREA_UNDEF__" ? undefined : rawV[ai]);',
+    '      }',
+    '      try {',
+    '        var out = fn.apply(undefined, args);',
+    '        arr.push({ ok: true, serialized: out === undefined ? "__OMNIREA_UNDEF__" : JSON.stringify(out) });',
+    '      } catch (e) {',
+    '        arr.push({ ok: false, err: (e && e.name) ? String(e.name) : String(e) });',
+    '      }',
+    '    }',
+    '    results[fnName] = arr;',
+    '  }',
+    '  return JSON.stringify(results);',
+    '}).call(this);'
+  ].join('\\n');
+  return JSON.parse(vm.runInContext(runner, vmState.ctx, { timeout: 500 }));
+}
+
+try {
+  const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const refVm = initIsolatedModuleVm(payload.referenceCode);
+  const candVm = initIsolatedModuleVm(payload.candidateCode);
+  let shared = Object.keys(refVm.meta).filter((k) => typeof candVm.meta[k] === 'number');
+  if (payload.onlyFunc) shared = shared.filter((k) => k === payload.onlyFunc);
+
+  if (shared.length === 0) {
+    process.stdout.write(JSON.stringify({
+      status: 'FAIL',
+      vectorsPerFunction: payload.vectors.length,
+      totalChecks: 0,
+      matched: 0,
+      sharedFunctions: [],
+      firstDivergence: null,
+      details: payload.onlyFunc
+        ? 'Function "' + payload.onlyFunc + '" not found in both candidate and reference.'
+        : 'No shared callable functions found between candidate and reference.'
+    }));
+    process.exit(0);
   }
-  return exported;
+
+  const vecJson = encodeVectorsJson(payload.vectors);
+  const refRun = executeVectorsInVm(refVm, shared, vecJson);
+  const candRun = executeVectorsInVm(candVm, shared, vecJson);
+
+  let totalChecks = 0;
+  let matched = 0;
+  let firstDivergence = null;
+
+  for (const fnName of shared) {
+    const rArr = refRun[fnName] || [];
+    const cArr = candRun[fnName] || [];
+    const arity = refVm.meta[fnName] || 1;
+    for (let i = 0; i < payload.vectors.length; i++) {
+      totalChecks++;
+      const rItem = rArr[i];
+      const cItem = cArr[i];
+      const same =
+        rItem &&
+        cItem &&
+        rItem.ok === cItem.ok &&
+        (rItem.ok ? rItem.serialized === cItem.serialized : rItem.err === cItem.err);
+      if (same) {
+        matched++;
+      } else if (!firstDivergence) {
+        firstDivergence = {
+          function: fnName,
+          input: payload.vectors[i].slice(0, Math.max(1, arity)),
+          expected: !rItem ? 'missing' : rItem.ok ? (rItem.serialized === '__OMNIREA_UNDEF__' ? null : JSON.parse(rItem.serialized)) : 'throws ' + rItem.err,
+          actual: !cItem ? 'missing' : cItem.ok ? (cItem.serialized === '__OMNIREA_UNDEF__' ? null : JSON.parse(cItem.serialized)) : 'throws ' + cItem.err
+        };
+      }
+    }
+  }
+
+  process.stdout.write(JSON.stringify({
+    status: firstDivergence ? 'FAIL' : 'VERIFIED',
+    vectorsPerFunction: payload.vectors.length,
+    totalChecks,
+    matched,
+    sharedFunctions: shared,
+    firstDivergence,
+    details: firstDivergence
+      ? 'Divergence in ' + firstDivergence.function + '(' + JSON.stringify(firstDivergence.input) + '): expected ' + JSON.stringify(firstDivergence.expected) + ', got ' + JSON.stringify(firstDivergence.actual)
+      : matched + '/' + totalChecks + ' differential VM vectors matched across ' + shared.length + ' shared function(s) (' + shared.join(', ') + ').'
+  }));
+} catch (err) {
+  const timedOut = err && (err.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' || /timed out/i.test(String(err.message)));
+  process.stdout.write(JSON.stringify({
+    status: 'FAIL',
+    vectorsPerFunction: 0,
+    totalChecks: 0,
+    matched: 0,
+    sharedFunctions: [],
+    firstDivergence: null,
+    details: timedOut
+      ? 'VM execution timed out (>500ms limit; infinite loop or excessive CPU blocked).'
+      : 'Isolated VM error (' + (err && err.name ? err.name : 'Error') + '): ' + (err && err.message ? err.message : String(err))
+  }));
+}
+`;
+
+function getNodePermissionFlags() {
+  const v = parseNodeVersion(process.versions.node);
+  if (!v) return ['--permission'];
+  if (v.major > 22 || (v.major === 22 && v.minor >= 13)) return ['--permission'];
+  if (v.major >= 20) return ['--experimental-permission'];
+  return [];
 }
 
 function generateDeterministicVectors(count = 200) {
@@ -1017,7 +1174,7 @@ function generateDeterministicVectors(count = 200) {
     ['OMNIREA-2026'],
     ['AAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAv'],
     [null],
-    [undefined],
+    ['__OMNIREA_UNDEF__'],
     [0],
     [42],
     [{}],
@@ -1041,73 +1198,49 @@ function generateDeterministicVectors(count = 200) {
 }
 
 function runVmDifferential(candidatePath, referencePath, onlyFunc = null) {
-  const refFns = loadJsExportsInSandbox(referencePath);
-  const candFns = loadJsExportsInSandbox(candidatePath);
-  let shared = Object.keys(refFns).filter((k) => typeof candFns[k] === 'function');
-  if (onlyFunc) {
-    shared = shared.filter((k) => k === onlyFunc);
-  }
-  if (shared.length === 0) {
+  const referenceCode = fs.readFileSync(referencePath, 'utf-8');
+  const candidateCode = fs.readFileSync(candidatePath, 'utf-8');
+  const vectors = generateDeterministicVectors(200);
+  const workerEnv =
+    process.platform === 'win32'
+      ? { SystemRoot: process.env.SystemRoot || 'C:\\Windows' }
+      : {};
+  const permFlags = getNodePermissionFlags();
+
+  const res = spawnSync(process.execPath, [...permFlags, '-e', DIFF_WORKER_SOURCE], {
+    input: JSON.stringify({ referenceCode, candidateCode, onlyFunc, vectors }),
+    encoding: 'utf-8',
+    shell: false,
+    timeout: 8000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 2 * 1024 * 1024,
+    env: workerEnv
+  });
+
+  if (res.error && res.error.code === 'ETIMEDOUT') {
     return {
       status: 'FAIL',
-      vectorsRun: 0,
+      vectorsPerFunction: 0,
+      totalChecks: 0,
       matched: 0,
       sharedFunctions: [],
-      details: onlyFunc
-        ? `Function "${onlyFunc}" not found in both candidate and reference.`
-        : 'No shared callable functions found between candidate and reference.'
+      firstDivergence: null,
+      details: 'Isolated worker process timed out (>8000ms; infinite loop or excessive CPU killed).'
     };
   }
-
-  const vectors = generateDeterministicVectors(200);
-  let totalChecks = 0;
-  let matched = 0;
-  let firstDivergence = null;
-
-  for (const fnName of shared) {
-    for (const vec of vectors) {
-      totalChecks++;
-      const args = vec.slice(0, Math.max(1, refFns[fnName].length));
-      let refOut;
-      let refErr = null;
-      let candOut;
-      let candErr = null;
-      try {
-        refOut = refFns[fnName](...args);
-      } catch (e) {
-        refErr = e?.name || String(e);
-      }
-      try {
-        candOut = candFns[fnName](...args);
-      } catch (e) {
-        candErr = e?.name || String(e);
-      }
-      const same =
-        refErr === candErr && JSON.stringify(refOut) === JSON.stringify(candOut);
-      if (same) {
-        matched++;
-      } else if (!firstDivergence) {
-        firstDivergence = {
-          function: fnName,
-          input: args,
-          expected: refErr ? `throws ${refErr}` : refOut,
-          actual: candErr ? `throws ${candErr}` : candOut
-        };
-      }
-    }
+  if (res.status !== 0 || !res.stdout) {
+    const errText = (res.stderr || (res.error ? res.error.message : 'Unknown worker failure')).trim();
+    return {
+      status: 'FAIL',
+      vectorsPerFunction: 0,
+      totalChecks: 0,
+      matched: 0,
+      sharedFunctions: [],
+      firstDivergence: null,
+      details: `Isolated VM worker failed: ${errText.slice(0, 300)}`
+    };
   }
-
-  return {
-    status: firstDivergence ? 'FAIL' : 'VERIFIED',
-    vectorsPerFunction: vectors.length,
-    totalChecks,
-    matched,
-    sharedFunctions: shared,
-    firstDivergence,
-    details: firstDivergence
-      ? `Divergence in ${firstDivergence.function}(${JSON.stringify(firstDivergence.input)}): expected ${JSON.stringify(firstDivergence.expected)}, got ${JSON.stringify(firstDivergence.actual)}`
-      : `${matched}/${totalChecks} differential VM vectors matched across ${shared.length} shared function(s) (${shared.join(', ')}).`
-  };
+  return JSON.parse(res.stdout);
 }
 
 function verifyFile(filePath, opts = {}) {

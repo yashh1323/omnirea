@@ -59,8 +59,8 @@ strings -n 6 target.bin | grep -Ei "token|bearer|api[_-]?key|secret"
 
 | Task | Command (Cross-Platform) |
 |---|---|
-| **List ASAR Content** | `npx asar list app.asar` |
-| **Extract ASAR Bundle** | `npx asar extract app.asar ./dist` |
+| **List ASAR Content** | `npx @electron/asar list app.asar` |
+| **Extract ASAR Bundle** | `npx @electron/asar extract app.asar ./dist` |
 | **Inspect Preload IPC** | `rg -uu "(contextBridge|ipcRenderer\.send|ipcRenderer\.invoke)" ./dist/` |
 | **Audit Fuses** | `npx @electron/fuses read --app /path/to/App` |
 

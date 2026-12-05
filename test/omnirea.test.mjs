@@ -69,7 +69,7 @@ function buildSyntheticPe64() {
   return buf;
 }
 
-describe('OmniREA CLI v1.1.0 Comprehensive Test Suite', () => {
+describe('OmniREA CLI v1.1.1 Comprehensive Test Suite', () => {
   let tmpRoot;
 
   before(() => {
@@ -85,7 +85,7 @@ describe('OmniREA CLI v1.1.0 Comprehensive Test Suite', () => {
   it('prints consistent version and help output', () => {
     const v = runCli(['version']);
     assert.equal(v.status, 0);
-    assert.match(v.stdout, /OmniREA v1\.1\.0/);
+    assert.match(v.stdout, /OmniREA v1\.1\.1/);
 
     const h = runCli(['help']);
     assert.equal(h.status, 0);
@@ -259,6 +259,60 @@ describe('OmniREA CLI v1.1.0 Comprehensive Test Suite', () => {
     assert.equal(stubJson.signals.find((s) => s.key === 'stub_markers').status, 'FAIL');
   });
 
+  it('verify --reference enforces timeout on infinite loops and blocks VM/process escapes', () => {
+    // 1. Infinite loop must abort promptly via VM timeout (<6s)
+    const hangPath = path.join(tmpRoot, 'hang.js');
+    fs.writeFileSync(
+      hangPath,
+      'function verifyLicenseKey(k) { while (true) {} } module.exports = { verifyLicenseKey };'
+    );
+    const t0 = Date.now();
+    const hangRun = runCli(['verify', hangPath, '--reference', BUNDLE_JS, '--json']);
+    const elapsed = Date.now() - t0;
+    assert.equal(hangRun.status, 1);
+    assert.ok(elapsed < 6000, `Infinite loop verify took too long: ${elapsed}ms`);
+    const hangJson = JSON.parse(hangRun.stdout);
+    assert.equal(hangJson.verdict, 'FAIL');
+    assert.equal(hangJson.passed, false);
+    assert.equal(hangJson.differential.status, 'FAIL');
+    assert.match(hangJson.differential.details, /timed out|timeout/i);
+
+    // 2. Host-prototype constructor & fs/require escapes must be blocked and never leak host PID
+    const escapePath = path.join(tmpRoot, 'escape.js');
+    fs.writeFileSync(
+      escapePath,
+      `
+      function verifyLicenseKey(k) {
+        try {
+          const proc = this.constructor.constructor('return process')();
+          if (proc && proc.pid) return 'ESCAPED pid ' + proc.pid;
+        } catch (e) {}
+        try {
+          const fsMod = require('node:fs');
+          return String(fsMod.readFileSync('package.json').length);
+        } catch (e) {}
+        return false;
+      }
+      module.exports = { verifyLicenseKey };
+      `
+    );
+    const escRun = runCli(['verify', escapePath, '--reference', BUNDLE_JS, '--json']);
+    assert.equal(escRun.status, 1);
+    assert.doesNotMatch(escRun.stdout, new RegExp(`ESCAPED pid ${process.pid}`));
+    const escJson = JSON.parse(escRun.stdout);
+    assert.equal(escJson.verdict, 'FAIL');
+
+    // Also test top-level constructor escape (codeGeneration disabled throws EvalError)
+    const topEscapePath = path.join(tmpRoot, 'top-escape.js');
+    fs.writeFileSync(
+      topEscapePath,
+      "const p = this.constructor.constructor('return process')(); module.exports = { verifyLicenseKey: () => p.pid };"
+    );
+    const topRun = runCli(['verify', topEscapePath, '--reference', BUNDLE_JS, '--json']);
+    assert.equal(topRun.status, 1);
+    assert.doesNotMatch(topRun.stdout, new RegExp(String(process.pid)));
+  });
+
   it('setup supports --dry-run, wires Antigravity mcp_config.json with backups, preserves unrelated servers, and does not pollute cwd in auto mode', () => {
     const fakeHome = path.join(tmpRoot, 'fake-home');
     const fakeCwd = path.join(tmpRoot, 'fake-cwd');
@@ -359,19 +413,20 @@ describe('OmniREA CLI v1.1.0 Comprehensive Test Suite', () => {
     const docRun = runCli(['doctor', '--json']);
     assert.equal(docRun.status, 0);
     const doc = JSON.parse(docRun.stdout);
-    assert.equal(doc.version, '1.1.0');
+    assert.equal(doc.version, '1.1.1');
     assert.equal(doc.bundledSchemas, 213);
     assert.match(doc.recommendedReaPackage, /^rea-agents@(6\.7\.0|7\.0\.0)$/);
     assert.ok(doc.tools.find((t) => t.name === 'Node.js').installed);
   });
 
-  it('enforces repository hygiene invariants (no @morluto/rea, no execSync, 16 full playbooks, clean npm pack allowlist)', () => {
+  it('enforces repository hygiene invariants (no @morluto/rea, no deprecated npx asar, no execSync, 16 standardized playbooks, clean npm pack allowlist)', () => {
     const checkFiles = [
       'README.md',
       'ATTRIBUTIONS.md',
       'CONTRIBUTING.md',
       'SECURITY.md',
       'CODE_OF_CONDUCT.md',
+      'cheatsheets/cross-platform-cli.md',
       'bin/omnirea.js',
       'scripts/benchmark.mjs',
       'scripts/compare-approaches.mjs',
@@ -387,6 +442,7 @@ describe('OmniREA CLI v1.1.0 Comprehensive Test Suite', () => {
       if (rel !== 'bin/omnirea.js') {
         assert.doesNotMatch(content, /@morluto\/rea/, `Stale @morluto/rea in ${rel}`);
       }
+      assert.doesNotMatch(content, /\bnpx\s+asar\b/, `Deprecated npx asar in ${rel}`);
       if (rel.endsWith('.js') || rel.endsWith('.mjs')) {
         assert.doesNotMatch(content, /\bexecSync\b/, `Forbidden execSync in ${rel}`);
       }
@@ -396,8 +452,12 @@ describe('OmniREA CLI v1.1.0 Comprehensive Test Suite', () => {
     const pbFiles = fs.readdirSync(playbooksDir).filter((f) => /^\d{2}_.*\.md$/.test(f));
     assert.equal(pbFiles.length, 16);
     for (const f of pbFiles) {
-      const size = fs.statSync(path.join(playbooksDir, f)).size;
+      const pbContent = fs.readFileSync(path.join(playbooksDir, f), 'utf-8');
+      const size = Buffer.byteLength(pbContent, 'utf-8');
       assert.ok(size >= 800, `Playbook ${f} is too short (${size} B)`);
+      assert.doesNotMatch(pbContent, /\bnpx\s+asar\b/, `Deprecated npx asar in playbooks/${f}`);
+      assert.match(pbContent, /^## Tier-1 Fast Path/m, `Missing Tier-1 heading in playbooks/${f}`);
+      assert.match(pbContent, /^## Tier-2 Deep Path/m, `Missing Tier-2 heading in playbooks/${f}`);
     }
 
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf-8'));

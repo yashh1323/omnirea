@@ -6,7 +6,7 @@ Use when inspecting Electron desktop apps (`app.asar`), auditing `preload.js` / 
 ## Tier-1 Fast Path (Zero-MCP CLI)
 - Run `omnirea scan <app.asar> --deep --json` to parse the Chromium Pickle ASAR header natively (listing packaged file count and sample entries without unpacking).
 - Run `omnirea triage <app.asar|extracted-dir> --json` to extract URLs, WebSocket endpoints, tokens, and hidden `.vite/` / `.webpack/` files with `±60` character context windows and exact byte offsets.
-- Run `npx asar extract app.asar ./dist-copy` (on a working copy) + `rg -uu "contextBridge|ipcMain\.handle|ipcRenderer\.(send|invoke)|shell\.openExternal" ./dist-copy/`.
+- Run `npx @electron/asar extract app.asar ./dist-copy` (on a working copy) + `rg -uu "contextBridge|ipcMain\.handle|ipcRenderer\.(send|invoke)|shell\.openExternal" ./dist-copy/`.
 
 ## Tier-2 Deep Path (REA MCP & ReAgent)
 - Call `analyze_javascript_application` (`detail: "summary"` first on large apps, then targeted `source_paths`) to build the complete main/preload/renderer IPC graph.

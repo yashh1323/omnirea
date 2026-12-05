@@ -1,16 +1,20 @@
 # Playbook 01: Getting Started & Unfamiliar Application Triage
 
 ## Intent & Triggers
-Use when encountering an unfamiliar application, binary, or bundle for the first time. The goal is rapid orientation without getting bogged down in decompilation.
+Use when encountering an unfamiliar application, binary, archive, or web bundle for the first time. The goal is rapid architectural orientation and target routing without firing up heavy decompilers prematurely.
 
-## Routing Guidance
-- **Tier 1 (Fast Path)**: Run `omnirea scan <file>` to detect magic bytes, format, architecture, and hashes. Run strings extraction or `rg -uu` on text assets.
-- **Tier 2 (Deep Path)**: If the binary is packed, obfuscated, or native C/C++, call `open_binary` and `binary_overview` in REA MCP.
+## Tier-1 Fast Path (Zero-MCP CLI)
+- Run `omnirea scan <target> --deep --json` to detect magic bytes (PE, ELF, Mach-O, ASAR, WASM, APK, SQLite), compute hashes, measure Shannon entropy, and map recommended Tier-2 MCP tools.
+- Run `omnirea triage <target> --json` (chunked windowed regex) or `rg -uu` to surface endpoints, keys, IPC channels, and strings with byte offsets.
 
-## Standard Prompt Template
-> "Map the main components, entry points, and the three most interesting features worth investigating first in `<target>`. Keep it concise, provide SHA-256 and architecture facts, and state explicit evidence for each claim."
+## Tier-2 Deep Path (REA MCP & ReAgent)
+- If `omnirea scan --deep` flags compiled native code, high entropy (>7.2), or packed logic, invoke `open_binary`, `binary_overview`, and `inspect_artifact` in REA MCP.
+- For Electron or JS applications, call `analyze_javascript_application` (`detail: "summary"`) to recover module dependencies.
 
-## Tri-Bucket Deliverable Format
-- **Confirmed Facts**: File format, architecture, linked libraries, high-confidence entry points.
-- **Inferences**: Hypothesized purpose of main subsystems based on exported names.
-- **Residual Unknowns**: Unidentified sections, encrypted blobs, or packed routines.
+## Ready-to-Paste Investigation Prompt
+> "Map the main components, entry points, and the three most interesting attack or feature surfaces worth investigating first in `<target>`. Cite SHA-256 hashes, file formats, and byte offsets for every Confirmed Fact. Do not execute the binary."
+
+## Tri-Bucket Deliverable Checklist
+- **Confirmed Facts**: File format, CPU architecture, SHA-256, linked libraries, and high-confidence entry points.
+- **Inferences**: Hypothesized purpose of main subsystems inferred from exported symbols or bundle names.
+- **Residual Unknowns**: Unidentified binary sections, high-entropy/packed blobs, or deferred code paths.
