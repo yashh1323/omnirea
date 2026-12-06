@@ -94,20 +94,28 @@ Measured directly on **Windows 11 (AMD Ryzen 7 7435HS, Node.js v22.23.2)** again
 
 ## 1-Click Turnkey AI Assistant Setup
 
-Run OmniREA directly from GitHub with zero cloning (no npm registry account required):
+Run OmniREA directly from GitHub with zero cloning (note: `--allow-git=all` is required by npm 12+ when fetching `github:` packages; npm 10/11 ignore the flag):
 
 ```bash
 # Preview every file write and backup first (zero disk changes):
-npx --yes github:yashh1323/omnirea setup --dry-run
+npx --yes --allow-git=all github:yashh1323/omnirea setup --dry-run
 
 # Auto-detect and wire user-level AI clients safely (backs up existing configs):
-npx --yes github:yashh1323/omnirea setup
+npx --yes --allow-git=all github:yashh1323/omnirea setup
 ```
 
 Or install globally once so `omnirea` is available everywhere on `PATH`:
 
 ```bash
-npm install -g github:yashh1323/omnirea
+npm install -g --allow-git=all github:yashh1323/omnirea
+omnirea setup
+```
+
+Prefer cloning directly? Works on every Node/npm version with zero extra flags:
+
+```bash
+git clone https://github.com/yashh1323/omnirea.git
+cd omnirea && npm install -g .
 omnirea setup
 ```
 
@@ -199,7 +207,7 @@ Produce a CLONE_SPEC.md verifying equivalence across the 11 ReAgent parity signa
 
 ## Standalone Terminal Commands
 
-After installing globally (`npm install -g github:yashh1323/omnirea`) or prefixing with `npx --yes github:yashh1323/omnirea`:
+After installing globally (`npm install -g --allow-git=all github:yashh1323/omnirea`) or prefixing with `npx --yes --allow-git=all github:yashh1323/omnirea`:
 
 ```bash
 # Detect magic bytes, PE/ELF/Mach-O/ASAR/WASM architecture, hashes & directory breakdown
