@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -200,6 +201,111 @@ describe('OmniREA CLI v1.1.1 Comprehensive Test Suite', () => {
     const asarTriage = JSON.parse(runCli(['triage', asarFile, '--json']).stdout);
     assert.equal(asarTriage.asar.entryCount, 1);
     assert.ok(asarTriage.findings.urls.some((u) => u.value.includes('asar-vault.internal.test')));
+
+    // Large-header ASAR (>64 KB JSON header, matching real Electron app.asar archives)
+    const bigHeaderFiles = {};
+    for (let i = 0; i < 900; i++) {
+      bigHeaderFiles[`modules/pkg_${String(i).padStart(4, '0')}/dist/component_entry_index.js`] = 'x';
+    }
+    bigHeaderFiles['app/main.js'] = 'const LARGE_ASAR = "https://big-header-asar.internal.test/v1";';
+    const bigAsarDir = path.join(tmpRoot, 'big-asar-dir');
+    fs.mkdirSync(bigAsarDir, { recursive: true });
+    const bigAsarPath = path.join(bigAsarDir, 'app.asar');
+    const bigAsarBuf = buildSyntheticAsar(bigHeaderFiles);
+    assert.ok(bigAsarBuf.readUInt32LE(12) > 65536, 'Synthetic ASAR header must exceed 64 KB');
+    fs.writeFileSync(bigAsarPath, bigAsarBuf);
+
+    const bigFileScan = JSON.parse(runCli(['scan', bigAsarPath, '--deep', '--json']).stdout);
+    assert.equal(bigFileScan.format, 'ASAR');
+    assert.equal(bigFileScan.metadata.entryCount, 901);
+    assert.ok(bigFileScan.metadata.headerJsonBytes > 65536);
+
+    const bigDirScan = JSON.parse(runCli(['scan', bigAsarDir, '--json']).stdout);
+    assert.equal(bigDirScan.formatBreakdown['ASAR'], 1);
+    assert.equal(bigDirScan.formatBreakdown['Binary/Data'] || 0, 0);
+
+    const bigAsarTriage = JSON.parse(runCli(['triage', bigAsarPath, '--json']).stdout);
+    assert.equal(bigAsarTriage.asar.entryCount, 901);
+    assert.ok(bigAsarTriage.findings.urls.some((u) => u.value.includes('big-header-asar.internal.test')));
+  });
+
+  it('scan streams multi-chunk files with exact hashes and verify rejects directories cleanly without EISDIR stack traces', () => {
+    const bigFile = path.join(tmpRoot, 'multi-chunk.bin');
+    // 5 MB buffer (> 4 MB streaming chunk boundary)
+    const payload = Buffer.alloc(5 * 1024 * 1024, 0x41);
+    payload.write('https://chunk-boundary.test', 4 * 1024 * 1024 - 10);
+    fs.writeFileSync(bigFile, payload);
+
+    const scanOut = runCli(['scan', bigFile, '--deep', '--json']);
+    assert.equal(scanOut.status, 0);
+    const scanJson = JSON.parse(scanOut.stdout);
+    assert.equal(scanJson.sizeBytes, 5 * 1024 * 1024);
+    assert.equal(scanJson.hashes.sha256, crypto.createHash('sha256').update(payload).digest('hex'));
+    assert.equal(scanJson.hashes.md5, crypto.createHash('md5').update(payload).digest('hex'));
+    assert.equal(typeof scanJson.deep.shannonEntropy, 'number');
+
+    // verify <dir> and verify --reference <dir> must exit cleanly with no Node stack trace
+    const dirVerify = runCli(['verify', tmpRoot]);
+    assert.equal(dirVerify.status, 1);
+    assert.match(dirVerify.stderr, /not a regular file/i);
+    assert.doesNotMatch(dirVerify.stderr, /EISDIR|at Object\.readSync/);
+
+    const refDirVerify = runCli(['verify', BUNDLE_JS, '--reference', tmpRoot]);
+    assert.equal(refDirVerify.status, 1);
+    assert.match(refDirVerify.stderr, /not a regular file/i);
+    assert.doesNotMatch(refDirVerify.stderr, /EISDIR|at Object\.readSync/);
+  });
+
+  it('verify --reference accurately distinguishes NaN/Infinity/-0, async Promises, BigInt, circular graphs, and microtask loops', () => {
+    const runDiffCase = (name, refCode, candCode) => {
+      const rPath = path.join(tmpRoot, `${name}_ref.js`);
+      const cPath = path.join(tmpRoot, `${name}_cand.js`);
+      fs.writeFileSync(rPath, refCode);
+      fs.writeFileSync(cPath, candCode);
+      const res = runCli(['verify', cPath, '--reference', rPath, '--json']);
+      return { status: res.status, json: JSON.parse(res.stdout) };
+    };
+
+    // NaN / Infinity / -0 vs null / 0 must FAIL
+    assert.equal(runDiffCase('nan_null', 'function f(x){return null;}', 'function f(x){return NaN;}').status, 1);
+    assert.equal(runDiffCase('inf_null', 'function f(x){return null;}', 'function f(x){return Infinity;}').status, 1);
+    assert.equal(runDiffCase('neg_zero', 'function f(x){return 0;}', 'function f(x){return -0;}').status, 1);
+    assert.equal(runDiffCase('nan_nan', 'function f(x){return NaN;}', 'function f(x){return NaN;}').status, 0);
+
+    // Async Promise resolution, mismatch, sync-vs-async, pending Promise, and infinite microtask loop
+    assert.equal(runDiffCase('async_bad', 'async function f(x){return "A";}', 'async function f(x){return "WRONG";}').status, 1);
+    assert.equal(runDiffCase('async_ok', 'async function f(x){return String(x)+"!";}', 'async function f(x){return `${x}!`;}').status, 0);
+    assert.equal(runDiffCase('sync_async', 'function f(x){return "A";}', 'async function f(x){return "A";}').status, 1);
+    const pendingRes = runDiffCase(
+      'pending',
+      'async function f(x){return new Promise(()=>{});}',
+      'async function f(x){return new Promise(()=>{});}'
+    );
+    assert.equal(pendingRes.status, 1);
+    assert.match(pendingRes.json.differential.details, /pending Promise/i);
+
+    const microLoop = runDiffCase(
+      'microloop',
+      'function f(x){return 1;}',
+      'function f(x){function loop(){return Promise.resolve().then(loop);} return loop();}'
+    );
+    assert.equal(microLoop.status, 1);
+    assert.match(microLoop.json.differential.details, /timed out/i);
+
+    // BigInt mismatch, match, and crash separation
+    assert.equal(runDiffCase('bigint_bad', 'function f(x){return 123n;}', 'function f(x){return 456n;}').status, 1);
+    assert.equal(runDiffCase('bigint_ok', 'function f(x){return 123n;}', 'function f(x){return BigInt(123);}').status, 0);
+    assert.equal(runDiffCase('bigint_crash', 'function f(x){return 123n;}', 'function f(x){return null.prop;}').status, 1);
+
+    // Circular object mismatch & match
+    assert.equal(
+      runDiffCase('circ_bad', 'function f(x){const o={a:1};o.s=o;return o;}', 'function f(x){const o={a:2};o.s=o;return o;}').status,
+      1
+    );
+    assert.equal(
+      runDiffCase('circ_ok', 'function f(x){const o={a:1};o.s=o;return o;}', 'function f(x){const o={a:1};o.s=o;return o;}').status,
+      0
+    );
   });
 
   it('verify --json honestly reports SKIPPED without --reference, passes valid reconstruction, and fails stubs or divergent logic', () => {

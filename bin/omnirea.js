@@ -240,6 +240,86 @@ function computeShannonEntropy(buffer) {
   return Number(entropy.toFixed(3));
 }
 
+function readBytesAt(fd, length, position) {
+  if (length <= 0) return Buffer.alloc(0);
+  const buf = Buffer.alloc(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const n = fs.readSync(fd, buf, totalRead, length - totalRead, position + totalRead);
+    if (n <= 0) break;
+    totalRead += n;
+  }
+  return totalRead === length ? buf : buf.subarray(0, totalRead);
+}
+
+function readAsarHeaderFromFd(fd, fileSize, maxHeaderBytes = 32 * 1024 * 1024) {
+  if (fileSize < 20) return null;
+  const prefix = readBytesAt(fd, 16, 0);
+  if (prefix.length < 16 || prefix.readUInt32LE(0) !== 4) return null;
+  const headerPickleSize = prefix.readUInt32LE(4);
+  const jsonLen = prefix.readUInt32LE(12);
+  if (
+    jsonLen < 10 ||
+    jsonLen > maxHeaderBytes ||
+    16 + jsonLen > fileSize ||
+    headerPickleSize < jsonLen + 8
+  ) {
+    return null;
+  }
+  const fullHeader = readBytesAt(fd, 16 + jsonLen, 0);
+  if (fullHeader.length < 16 + jsonLen) return null;
+  return parseAsarHeader(fullHeader);
+}
+
+function detectFormatFromFd(fd, fileSize, filePath = '') {
+  const headLen = Math.min(fileSize, 65536);
+  const headBuf = readBytesAt(fd, headLen, 0);
+
+  // Full ASAR header probe (handles real Electron app.asar headers > 64 KB)
+  if (headBuf.length >= 16 && headBuf.readUInt32LE(0) === 4) {
+    const asar = readAsarHeaderFromFd(fd, fileSize);
+    if (asar) {
+      return {
+        format: 'ASAR',
+        type: `Electron Application Archive (${asar.entryCount} files)`,
+        tier2Recommended: false,
+        metadata: {
+          headerJsonBytes: asar.headerJsonBytes,
+          dataOffset: asar.dataOffset,
+          entryCount: asar.entryCount,
+          sampleEntries: asar.entries.slice(0, 15).map((e) => e.path)
+        }
+      };
+    }
+  }
+
+  // Handle PEs whose e_lfanew/section table extends past 64 KB
+  if (headBuf.length >= 0x40 && headBuf[0] === 0x4d && headBuf[1] === 0x5a) {
+    const peOffset = headBuf.readUInt32LE(0x3c);
+    if (peOffset > 0 && peOffset + 4096 > headBuf.length && peOffset < 2 * 1024 * 1024 && peOffset < fileSize) {
+      const peHead = readBytesAt(fd, Math.min(fileSize, peOffset + 4096), 0);
+      return detectFormat(peHead, filePath);
+    }
+  }
+
+  const det = detectFormat(headBuf, filePath);
+
+  // Preserve JSON detection for files between 64 KB and 2 MB
+  if (det.format === 'Binary/Data' && fileSize > headLen && fileSize <= 2 * 1024 * 1024) {
+    const trimmed = headBuf.subarray(0, Math.min(headBuf.length, 1024)).toString('utf-8').trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        JSON.parse(readBytesAt(fd, fileSize, 0).toString('utf-8'));
+        return { format: 'JSON', type: 'JSON Data / Manifest', tier2Recommended: false };
+      } catch {
+        // not valid JSON
+      }
+    }
+  }
+
+  return det;
+}
+
 function parseAsarHeader(buffer) {
   // Chromium Pickle header: [0..3]=4 (payload size), [4..7]=header pickle size,
   // [8..11]=header payload size, [12..15]=string length, [16..16+strLen]=UTF-8 JSON
@@ -536,26 +616,36 @@ function scanFile(filePath, opts = {}) {
     let totalBytes = 0;
     const tier2Candidates = [];
     const scannedFiles = [];
+    const skippedFiles = [];
 
     for (const f of files) {
+      const rel = path.relative(filePath, f);
       let fStat;
       try {
         fStat = fs.statSync(f);
-      } catch {
+      } catch (err) {
+        skippedFiles.push({ file: rel, reason: err.code || err.message });
         continue;
       }
-      totalBytes += fStat.size;
-      const fd = fs.openSync(f, 'r');
-      const headLen = Math.min(fStat.size, 65536);
-      const headBuf = Buffer.alloc(headLen);
+      let det;
+      let fd = null;
       try {
-        if (headLen > 0) fs.readSync(fd, headBuf, 0, headLen, 0);
+        fd = fs.openSync(f, 'r');
+        det = detectFormatFromFd(fd, fStat.size, f);
+      } catch (err) {
+        skippedFiles.push({ file: rel, reason: err.code || err.message });
+        continue;
       } finally {
-        fs.closeSync(fd);
+        if (fd !== null) {
+          try {
+            fs.closeSync(fd);
+          } catch {
+            // ignore close error
+          }
+        }
       }
-      const det = detectFormat(headBuf, f);
+      totalBytes += fStat.size;
       formatCounts[det.format] = (formatCounts[det.format] || 0) + 1;
-      const rel = path.relative(filePath, f);
       if (det.tier2Recommended) {
         tier2Candidates.push({ file: rel, format: det.format, type: det.type, sizeBytes: fStat.size });
       }
@@ -567,7 +657,9 @@ function scanFile(filePath, opts = {}) {
     const dirReport = {
       target: path.resolve(filePath),
       kind: 'directory',
-      fileCount: files.length,
+      fileCount: files.length - skippedFiles.length,
+      skippedCount: skippedFiles.length,
+      ...(skippedFiles.length > 0 ? { skippedFiles: skippedFiles.slice(0, 50) } : {}),
       totalBytes,
       totalHuman: `${(totalBytes / 1024).toFixed(2)} KB`,
       formatBreakdown: formatCounts,
@@ -595,7 +687,7 @@ function scanFile(filePath, opts = {}) {
 
     printBanner();
     console.log(`Directory:   ${dirReport.target}`);
-    console.log(`Files:       ${dirReport.fileCount} (${dirReport.totalHuman})`);
+    console.log(`Files:       ${dirReport.fileCount} (${dirReport.totalHuman})${skippedFiles.length > 0 ? ` [${skippedFiles.length} unreadable skipped]` : ''}`);
     console.log(`Formats:     ${Object.entries(formatCounts).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}`);
     console.log(`Tier-2 Rec:  ${dirReport.tier2Recommended ? `YES (${tier2Candidates.length} native/compiled target(s))` : 'NO [Stay in Tier-1 Fast Path]'}`);
     if (tier2Candidates.length > 0) {
@@ -613,10 +705,57 @@ function scanFile(filePath, opts = {}) {
     return;
   }
 
-  const buffer = fs.readFileSync(filePath);
-  const hash = crypto.createHash('sha256').update(buffer).digest('hex');
-  const md5 = crypto.createHash('md5').update(buffer).digest('hex');
-  const detection = detectFormat(buffer, filePath);
+  // Stream single file in 4 MB chunks (constant memory, supports >2 GiB files)
+  const sha256Hash = crypto.createHash('sha256');
+  const md5Hash = crypto.createHash('md5');
+  const ENTROPY_CAP = 2 * 1024 * 1024;
+  const STREAM_CHUNK = 4 * 1024 * 1024;
+  let detection;
+  let entropySample = Buffer.alloc(0);
+
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    detection = detectFormatFromFd(fd, stat.size, filePath);
+
+    const chunkBuf = Buffer.alloc(Math.min(STREAM_CHUNK, Math.max(stat.size, 1)));
+    const entropyChunks = [];
+    let entropyCollected = 0;
+    let pos = 0;
+
+    while (pos < stat.size) {
+      const toRead = Math.min(chunkBuf.length, stat.size - pos);
+      const n = fs.readSync(fd, chunkBuf, 0, toRead, pos);
+      if (n <= 0) break;
+      const slice = chunkBuf.subarray(0, n);
+      sha256Hash.update(slice);
+      md5Hash.update(slice);
+      if (opts.deep && entropyCollected < ENTROPY_CAP) {
+        const take = Math.min(n, ENTROPY_CAP - entropyCollected);
+        entropyChunks.push(Buffer.from(slice.subarray(0, take)));
+        entropyCollected += take;
+      }
+      pos += n;
+    }
+
+    if (opts.deep && entropyChunks.length > 0) {
+      entropySample = entropyChunks.length === 1 ? entropyChunks[0] : Buffer.concat(entropyChunks);
+    }
+  } catch (err) {
+    console.error(`Error: Cannot read "${filePath}" (${err.code || err.message}).`);
+    process.exit(1);
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+
+  const hash = sha256Hash.digest('hex');
+  const md5 = md5Hash.digest('hex');
 
   const report = {
     target: path.resolve(filePath),
@@ -638,7 +777,7 @@ function scanFile(filePath, opts = {}) {
   }
 
   if (opts.deep) {
-    const entropy = computeShannonEntropy(buffer);
+    const entropy = computeShannonEntropy(entropySample);
     const plan = getEscalationPlan(detection.format);
     let nativeProbe = null;
 
@@ -765,18 +904,14 @@ function triageSingleFileChunked(absPath, label, collectors, maxBytes = 64 * 102
 
   const fd = fs.openSync(absPath, 'r');
   try {
-    // Check if Electron ASAR archive
-    const headLen = Math.min(stat.size, 65536);
-    if (headLen >= 20) {
-      const headBuf = Buffer.alloc(headLen);
-      fs.readSync(fd, headBuf, 0, headLen, 0);
-      const asarProbe = parseAsarHeader(headBuf);
-      if (asarProbe) {
-        asarInfo = {
-          entryCount: asarProbe.entryCount,
-          sampleEntries: asarProbe.entries.slice(0, 20).map((e) => e.path)
-        };
-      }
+    // Check if Electron ASAR archive (handles headers larger than 64 KB)
+    const asarProbe = readAsarHeaderFromFd(fd, stat.size);
+    if (asarProbe) {
+      asarInfo = {
+        headerJsonBytes: asarProbe.headerJsonBytes,
+        entryCount: asarProbe.entryCount,
+        sampleEntries: asarProbe.entries.slice(0, 20).map((e) => e.path)
+      };
     }
 
     let pos = 0;
@@ -813,22 +948,32 @@ function triageFile(targetPath, opts = {}) {
   let totalBytesScanned = 0;
   let anyTruncated = false;
   let asarManifest = null;
+  const skippedFiles = [];
 
   if (stat.isDirectory()) {
     const files = collectFilesRecursive(targetPath, 500);
     for (const f of files) {
       const rel = path.relative(targetPath, f);
-      const res = triageSingleFileChunked(f, rel, collectors);
-      filesScanned++;
-      totalBytesScanned += res.bytesScanned;
-      if (res.truncated) anyTruncated = true;
+      try {
+        const res = triageSingleFileChunked(f, rel, collectors);
+        filesScanned++;
+        totalBytesScanned += res.bytesScanned;
+        if (res.truncated) anyTruncated = true;
+      } catch (err) {
+        skippedFiles.push({ file: rel, reason: err.code || err.message });
+      }
     }
   } else {
-    const res = triageSingleFileChunked(targetPath, path.basename(targetPath), collectors);
-    filesScanned = 1;
-    totalBytesScanned = res.bytesScanned;
-    anyTruncated = res.truncated;
-    asarManifest = res.asarInfo;
+    try {
+      const res = triageSingleFileChunked(targetPath, path.basename(targetPath), collectors);
+      filesScanned = 1;
+      totalBytesScanned = res.bytesScanned;
+      anyTruncated = res.truncated;
+      asarManifest = res.asarInfo;
+    } catch (err) {
+      console.error(`Error: Cannot read "${targetPath}" (${err.code || err.message}).`);
+      process.exit(1);
+    }
   }
 
   const urlLimit = opts.deep ? 50 : 20;
@@ -838,6 +983,8 @@ function triageFile(targetPath, opts = {}) {
   const results = {
     target: path.resolve(targetPath),
     filesScanned,
+    skippedCount: skippedFiles.length,
+    ...(skippedFiles.length > 0 ? { skippedFiles: skippedFiles.slice(0, 50) } : {}),
     bytesScanned: totalBytesScanned,
     windowChars: 60,
     truncated: anyTruncated,
@@ -984,9 +1131,33 @@ function encodeVectorsJson(vectors) {
   );
 }
 
+function decodeCanonicalForDisplay(serialized) {
+  if (typeof serialized !== 'string') return serialized;
+  try {
+    const parsed = JSON.parse(serialized);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.$t === 'string') {
+      if (parsed.$t === 'undefined') return 'undefined';
+      if (parsed.$t === 'null') return null;
+      if (parsed.$t === 'number') return parsed.v;
+      if (parsed.$t === 'bigint') return parsed.v + 'n';
+      if (parsed.$t === 'symbol') return parsed.v;
+      if (parsed.$t === 'promise') return 'Promise<' + JSON.stringify(decodeCanonicalForDisplay(parsed.v)) + '>';
+      if (parsed.$t === 'promise_rejected') return 'Promise.reject(' + parsed.err + ')';
+      if (parsed.$t === 'date') return 'Date(' + parsed.v + ')';
+      if (parsed.$t === 'regexp') return '/' + parsed.s + '/' + parsed.f;
+      if (parsed.$t === 'error') return parsed.name + ': ' + parsed.msg;
+      return parsed;
+    }
+    return parsed;
+  } catch {
+    return serialized;
+  }
+}
+
 function initIsolatedModuleVm(userCode) {
   const ctx = vm.createContext(Object.create(null), {
-    codeGeneration: { strings: false, wasm: false }
+    codeGeneration: { strings: false, wasm: false },
+    microtaskMode: 'afterEvaluate'
   });
   const harness = [
     'var module = { exports: {} };',
@@ -1002,7 +1173,85 @@ function initIsolatedModuleVm(userCode) {
     '    body: (init && init.body !== undefined) ? init.body : null',
     '  };',
     '}',
-    'var console = { log: function(){}, warn: function(){}, error: function(){} };'
+    'var console = { log: function(){}, warn: function(){}, error: function(){} };',
+    'function __omnireaSerialize(val) {',
+    '  var ancestors = [];',
+    '  var MAX_DEPTH = 32;',
+    '  function ser(v, depth) {',
+    '    if (depth > MAX_DEPTH) return JSON.stringify({ $t: "max_depth" });',
+    '    if (v === undefined) return JSON.stringify({ $t: "undefined" });',
+    '    if (v === null) return JSON.stringify({ $t: "null" });',
+    '    var t = typeof v;',
+    '    if (t === "boolean") return v ? "true" : "false";',
+    '    if (t === "string") return JSON.stringify(v);',
+    '    if (t === "number") {',
+    '      if (Number.isNaN(v)) return JSON.stringify({ $t: "number", v: "NaN" });',
+    '      if (v === Infinity) return JSON.stringify({ $t: "number", v: "Infinity" });',
+    '      if (v === -Infinity) return JSON.stringify({ $t: "number", v: "-Infinity" });',
+    '      if (Object.is(v, -0)) return JSON.stringify({ $t: "number", v: "-0" });',
+    '      return JSON.stringify(v);',
+    '    }',
+    '    if (t === "bigint") return JSON.stringify({ $t: "bigint", v: v.toString() });',
+    '    if (t === "symbol") return JSON.stringify({ $t: "symbol", v: String(v) });',
+    '    if (t === "function") return JSON.stringify({ $t: "function", name: v.name || "", length: v.length });',
+    '    var cycIdx = ancestors.indexOf(v);',
+    '    if (cycIdx !== -1) return JSON.stringify({ $t: "cycle", at: cycIdx });',
+    '    ancestors.push(v);',
+    '    try {',
+    '      if (v instanceof Date) {',
+    '        var ms = v.getTime();',
+    '        return JSON.stringify({ $t: "date", v: Number.isNaN(ms) ? "Invalid Date" : v.toISOString() });',
+    '      }',
+    '      if (v instanceof RegExp) {',
+    '        return JSON.stringify({ $t: "regexp", s: v.source, f: v.flags });',
+    '      }',
+    '      if (ArrayBuffer.isView(v)) {',
+    '        var bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);',
+    '        var bArr = [];',
+    '        for (var bi = 0; bi < Math.min(bytes.length, 1024); bi++) bArr.push(bytes[bi]);',
+    '        var cName = (v.constructor && v.constructor.name) ? String(v.constructor.name) : "TypedArray";',
+    '        return JSON.stringify({ $t: "typedarray", ctor: cName, len: bytes.length, b: bArr });',
+    '      }',
+    '      if (v instanceof Map) {',
+    '        var mParts = [];',
+    '        v.forEach(function(mv, mk) { mParts.push([ser(mk, depth + 1), ser(mv, depth + 1)]); });',
+    '        return JSON.stringify({ $t: "map", e: mParts });',
+    '      }',
+    '      if (v instanceof Set) {',
+    '        var sParts = [];',
+    '        v.forEach(function(sv) { sParts.push(ser(sv, depth + 1)); });',
+    '        return JSON.stringify({ $t: "set", v: sParts });',
+    '      }',
+    '      if (v instanceof Error) {',
+    '        return JSON.stringify({ $t: "error", name: String(v.name), msg: String(v.message) });',
+    '      }',
+    '      if (Array.isArray(v)) {',
+    '        var aParts = [];',
+    '        for (var ai = 0; ai < v.length; ai++) {',
+    '          aParts.push((ai in v) ? ser(v[ai], depth + 1) : JSON.stringify({ $t: "hole" }));',
+    '        }',
+    '        return "[" + aParts.join(",") + "]";',
+    '      }',
+    '      var keys = Object.keys(v);',
+    '      var oParts = [];',
+    '      for (var ki = 0; ki < keys.length; ki++) {',
+    '        var k = keys[ki];',
+    '        var pv;',
+    '        try {',
+    '          pv = v[k];',
+    '        } catch (ge) {',
+    '          oParts.push(JSON.stringify(k) + ":" + JSON.stringify({ $t: "getter_error", err: ge && ge.name ? String(ge.name) : String(ge) }));',
+    '          continue;',
+    '        }',
+    '        oParts.push(JSON.stringify(k) + ":" + ser(pv, depth + 1));',
+    '      }',
+    '      return "{" + oParts.join(",") + "}";',
+    '    } finally {',
+    '      ancestors.pop();',
+    '    }',
+    '  }',
+    '  return ser(val, 0);',
+    '}'
   ].join('\\n');
 
   const collectMeta = [
@@ -1021,7 +1270,7 @@ function initIsolatedModuleVm(userCode) {
     '  var gKeys = Object.keys(this);',
     '  for (var gi = 0; gi < gKeys.length; gi++) {',
     '    var gk = gKeys[gi];',
-    '    if (gk !== "fetch" && gk !== "module" && gk !== "exports" && gk !== "globalThis" && gk !== "self" && gk !== "console") {',
+    '    if (gk !== "fetch" && gk !== "module" && gk !== "exports" && gk !== "globalThis" && gk !== "self" && gk !== "console" && gk !== "__omnireaSerialize") {',
     '      if (typeof this[gk] === "function") collected[gk] = this[gk];',
     '    }',
     '  }',
@@ -1042,12 +1291,15 @@ function initIsolatedModuleVm(userCode) {
 }
 
 function executeVectorsInVm(vmState, targetFnNames, encodedVectorsJson) {
-  const runner = [
+  // Phase 1: Execute all vectors and schedule Promise/thenable captures.
+  // Because ctx uses microtaskMode: 'afterEvaluate', microtasks settle synchronously
+  // before runInContext returns (under the same 500ms V8 execution timeout).
+  const invokePhase = [
     '(function() {',
     '  var collected = this.__omnireaCollected || Object.create(null);',
     '  var req = ' + JSON.stringify(targetFnNames) + ';',
     '  var rawVecs = JSON.parse(' + JSON.stringify(encodedVectorsJson) + ');',
-    '  var results = Object.create(null);',
+    '  var slots = Object.create(null);',
     '  for (var fi = 0; fi < req.length; fi++) {',
     '    var fnName = req[fi];',
     '    var fn = collected[fnName];',
@@ -1060,19 +1312,92 @@ function executeVectorsInVm(vmState, targetFnNames, encodedVectorsJson) {
     '      for (var ai = 0; ai < take && ai < rawV.length; ai++) {',
     '        args.push(rawV[ai] === "__OMNIREA_UNDEF__" ? undefined : rawV[ai]);',
     '      }',
+    '      var threw = false;',
+    '      var out;',
+    '      var errName = "";',
     '      try {',
-    '        var out = fn.apply(undefined, args);',
-    '        arr.push({ ok: true, serialized: out === undefined ? "__OMNIREA_UNDEF__" : JSON.stringify(out) });',
+    '        out = fn.apply(undefined, args);',
     '      } catch (e) {',
-    '        arr.push({ ok: false, err: (e && e.name) ? String(e.name) : String(e) });',
+    '        threw = true;',
+    '        errName = (e && e.name) ? String(e.name) : String(e);',
+    '      }',
+    '      if (threw) {',
+    '        arr.push({ kind: "throw", err: errName });',
+    '        continue;',
+    '      }',
+    '      var isThenable = false;',
+    '      try {',
+    '        if (out instanceof Promise || (out !== null && (typeof out === "object" || typeof out === "function") && typeof out.then === "function")) {',
+    '          isThenable = true;',
+    '        }',
+    '      } catch (te) {',
+    '        isThenable = false;',
+    '      }',
+    '      if (isThenable) {',
+    '        var slot = { kind: "promise", settled: false, ok: false, value: undefined, err: "" };',
+    '        arr.push(slot);',
+    '        (function(s, p) {',
+    '          try {',
+    '            Promise.resolve(p).then(',
+    '              function(val) { s.settled = true; s.ok = true; s.value = val; },',
+    '              function(rej) { s.settled = true; s.ok = false; s.err = (rej && rej.name) ? String(rej.name) : String(rej); }',
+    '            );',
+    '          } catch (pe) {',
+    '            s.settled = true; s.ok = false; s.err = (pe && pe.name) ? String(pe.name) : String(pe);',
+    '          }',
+    '        })(slot, out);',
+    '      } else {',
+    '        try {',
+    '          arr.push({ kind: "return", serialized: __omnireaSerialize(out) });',
+    '        } catch (se) {',
+    '          arr.push({ kind: "serialize_error", err: (se && se.name) ? String(se.name) : String(se) });',
+    '        }',
     '      }',
     '    }',
-    '    results[fnName] = arr;',
+    '    slots[fnName] = arr;',
     '  }',
+    '  this.__omnireaRunSlots = slots;',
+    '}).call(this);'
+  ].join('\\n');
+
+  // Phase 2: Canonicalize all settled async outcomes after microtask drain.
+  const finalizePhase = [
+    '(function() {',
+    '  var slots = this.__omnireaRunSlots || Object.create(null);',
+    '  var results = Object.create(null);',
+    '  var fnNames = Object.keys(slots);',
+    '  for (var fi = 0; fi < fnNames.length; fi++) {',
+    '    var fnName = fnNames[fi];',
+    '    var sArr = slots[fnName];',
+    '    var outArr = [];',
+    '    for (var vi = 0; vi < sArr.length; vi++) {',
+    '      var item = sArr[vi];',
+    '      if (item.kind === "promise") {',
+    '        if (!item.settled) {',
+    '          outArr.push({ kind: "pending_promise", err: "PendingPromise" });',
+    '        } else if (item.ok) {',
+    '          try {',
+    '            var inner = __omnireaSerialize(item.value);',
+    '            outArr.push({ kind: "return", serialized: JSON.stringify({ $t: "promise", v: inner }) });',
+    '          } catch (se) {',
+    '            outArr.push({ kind: "serialize_error", err: (se && se.name) ? String(se.name) : String(se) });',
+    '          }',
+    '        } else {',
+    '          outArr.push({ kind: "return", serialized: JSON.stringify({ $t: "promise_rejected", err: item.err }) });',
+    '        }',
+    '      } else {',
+    '        outArr.push(item);',
+    '      }',
+    '    }',
+    '    results[fnName] = outArr;',
+    '  }',
+    '  this.__omnireaRunSlots = null;',
     '  return JSON.stringify(results);',
     '}).call(this);'
   ].join('\\n');
-  return JSON.parse(vm.runInContext(runner, vmState.ctx, { timeout: 500 }));
+
+  vm.runInContext(invokePhase, vmState.ctx, { timeout: 500 });
+  return JSON.parse(vm.runInContext(finalizePhase, vmState.ctx, { timeout: 500 }));
 }
 
 try {
@@ -1104,6 +1429,15 @@ try {
   let totalChecks = 0;
   let matched = 0;
   let firstDivergence = null;
+  let pendingPromiseFound = false;
+
+  const formatItem = (item) => {
+    if (!item) return 'missing';
+    if (item.kind === 'return') return decodeCanonicalForDisplay(item.serialized);
+    if (item.kind === 'throw') return 'throws ' + item.err;
+    if (item.kind === 'pending_promise') return 'Promise<pending>';
+    return item.kind + ': ' + item.err;
+  };
 
   for (const fnName of shared) {
     const rArr = refRun[fnName] || [];
@@ -1113,19 +1447,26 @@ try {
       totalChecks++;
       const rItem = rArr[i];
       const cItem = cArr[i];
+      if ((rItem && rItem.kind === 'pending_promise') || (cItem && cItem.kind === 'pending_promise')) {
+        pendingPromiseFound = true;
+      }
       const same =
         rItem &&
         cItem &&
-        rItem.ok === cItem.ok &&
-        (rItem.ok ? rItem.serialized === cItem.serialized : rItem.err === cItem.err);
+        rItem.kind !== 'pending_promise' &&
+        cItem.kind !== 'pending_promise' &&
+        rItem.kind !== 'serialize_error' &&
+        cItem.kind !== 'serialize_error' &&
+        rItem.kind === cItem.kind &&
+        (rItem.kind === 'return' ? rItem.serialized === cItem.serialized : rItem.err === cItem.err);
       if (same) {
         matched++;
       } else if (!firstDivergence) {
         firstDivergence = {
           function: fnName,
           input: payload.vectors[i].slice(0, Math.max(1, arity)),
-          expected: !rItem ? 'missing' : rItem.ok ? (rItem.serialized === '__OMNIREA_UNDEF__' ? null : JSON.parse(rItem.serialized)) : 'throws ' + rItem.err,
-          actual: !cItem ? 'missing' : cItem.ok ? (cItem.serialized === '__OMNIREA_UNDEF__' ? null : JSON.parse(cItem.serialized)) : 'throws ' + cItem.err
+          expected: formatItem(rItem),
+          actual: formatItem(cItem)
         };
       }
     }
@@ -1139,7 +1480,9 @@ try {
     sharedFunctions: shared,
     firstDivergence,
     details: firstDivergence
-      ? 'Divergence in ' + firstDivergence.function + '(' + JSON.stringify(firstDivergence.input) + '): expected ' + JSON.stringify(firstDivergence.expected) + ', got ' + JSON.stringify(firstDivergence.actual)
+      ? (pendingPromiseFound && (firstDivergence.expected === 'Promise<pending>' || firstDivergence.actual === 'Promise<pending>')
+        ? 'Unresolvable pending Promise in ' + firstDivergence.function + '(' + JSON.stringify(firstDivergence.input) + '): async call did not settle within isolated VM.'
+        : 'Divergence in ' + firstDivergence.function + '(' + JSON.stringify(firstDivergence.input) + '): expected ' + JSON.stringify(firstDivergence.expected) + ', got ' + JSON.stringify(firstDivergence.actual))
       : matched + '/' + totalChecks + ' differential VM vectors matched across ' + shared.length + ' shared function(s) (' + shared.join(', ') + ').'
   }));
 } catch (err) {
@@ -1248,17 +1591,44 @@ function verifyFile(filePath, opts = {}) {
     console.error(`Error: File "${filePath}" not found.`);
     process.exit(1);
   }
-  if (opts.reference && !fs.existsSync(opts.reference)) {
-    console.error(`Error: Reference file "${opts.reference}" not found.`);
+  const stat = fs.statSync(filePath);
+  if (stat.isDirectory() || !stat.isFile()) {
+    console.error(`Error: Target "${filePath}" is not a regular file (omnirea verify expects a single file, not a directory).`);
     process.exit(1);
   }
+  if (opts.reference) {
+    if (!fs.existsSync(opts.reference)) {
+      console.error(`Error: Reference file "${opts.reference}" not found.`);
+      process.exit(1);
+    }
+    const refStat = fs.statSync(opts.reference);
+    if (refStat.isDirectory() || !refStat.isFile()) {
+      console.error(`Error: Reference "${opts.reference}" is not a regular file.`);
+      process.exit(1);
+    }
+  }
 
-  const stat = fs.statSync(filePath);
-  const rawBuffer = fs.readFileSync(filePath);
-  const isBinary = rawBuffer.subarray(0, Math.min(rawBuffer.length, 8192)).includes(0);
-  const content = isBinary ? '' : rawBuffer.toString('utf-8');
-  const refContent =
-    opts.reference && !isBinary ? fs.readFileSync(opts.reference, 'utf-8') : null;
+  let isBinary = false;
+  let content = '';
+  let refContent = null;
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const probe = readBytesAt(fd, Math.min(stat.size, 8192), 0);
+      isBinary = probe.includes(0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (!isBinary) {
+      content = fs.readFileSync(filePath, 'utf-8');
+      if (opts.reference) {
+        refContent = fs.readFileSync(opts.reference, 'utf-8');
+      }
+    }
+  } catch (err) {
+    console.error(`Error: Cannot read target or reference file (${err.code || err.message}).`);
+    process.exit(1);
+  }
 
   const funcs = isBinary ? [] : extractFunctionsFromSource(content);
   const refFuncs = refContent ? extractFunctionsFromSource(refContent) : [];
