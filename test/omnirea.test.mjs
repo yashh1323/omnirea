@@ -70,7 +70,7 @@ function buildSyntheticPe64() {
   return buf;
 }
 
-describe('OmniREA CLI v1.1.1 Comprehensive Test Suite', () => {
+describe('OmniREA CLI v1.1.2 Comprehensive Test Suite', () => {
   let tmpRoot;
 
   before(() => {
@@ -86,7 +86,7 @@ describe('OmniREA CLI v1.1.1 Comprehensive Test Suite', () => {
   it('prints consistent version and help output', () => {
     const v = runCli(['version']);
     assert.equal(v.status, 0);
-    assert.match(v.stdout, /OmniREA v1\.1\.1/);
+    assert.match(v.stdout, /OmniREA v1\.1\.2/);
 
     const h = runCli(['help']);
     assert.equal(h.status, 0);
@@ -519,7 +519,7 @@ describe('OmniREA CLI v1.1.1 Comprehensive Test Suite', () => {
     const docRun = runCli(['doctor', '--json']);
     assert.equal(docRun.status, 0);
     const doc = JSON.parse(docRun.stdout);
-    assert.equal(doc.version, '1.1.1');
+    assert.equal(doc.version, '1.1.2');
     assert.equal(doc.bundledSchemas, 213);
     assert.match(doc.recommendedReaPackage, /^rea-agents@(6\.7\.0|7\.0\.0)$/);
     assert.ok(doc.tools.find((t) => t.name === 'Node.js').installed);

@@ -1,6 +1,6 @@
 {
   "name": "omnirea",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Two-tier autonomous reverse engineering framework. Consolidates REA MCP tools, ReAgent parity verification, and Lean fast CLI recon for binaries, web, and apps.",
   "main": "bin/omnirea.js",
   "bin": {

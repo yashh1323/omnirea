@@ -15,7 +15,7 @@
   </defs>
 
   <!-- Title & Subtitle -->
-  <text x="36" y="42" fill="#f0f6fc" font-size="19" font-weight="700">OmniREA v1.1.1 vs Live REA v6.7 MCP: Empirical Benchmark</text>
+  <text x="36" y="42" fill="#f0f6fc" font-size="19" font-weight="700">OmniREA v1.1.2 vs Live REA v6.7 MCP: Empirical Benchmark</text>
   <text x="36" y="65" fill="#8b949e" font-size="12">100% Live Measured on Windows 11 (AMD Ryzen 7, Node.js v22.23.2) • Isolated --permission VM • Zero Estimates</text>
 
   <!-- Legend -->

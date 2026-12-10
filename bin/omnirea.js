@@ -16,7 +16,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-const VERSION = '1.1.1';
+const VERSION = '1.1.2';
 const REA_COMPAT_VERSION = '6.7.0';
 const REA_LATEST_VERSION = '7.0.0';
 
