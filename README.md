@@ -90,6 +90,13 @@ Measured directly on **Windows 11 (AMD Ryzen 7 7435HS, Node.js v22.23.2)** again
 
 *Notes: Token estimates use a single transparent `bytes / 4` formula everywhere. Live REA MCP measurements average 3 fresh JSON-RPC stdio sessions; OmniREA measurements average 5 cold subprocess executions validated via `JSON.parse()`.*
 
+### 3. Client Differences & Limitations
+
+How much of the upfront `3.39 MB` schema payload hits model context depends on the MCP host:
+
+- **Clients without lazy tool search (or with hard tool caps):** Hosts that load every `tools/list` schema upfront pay the full context cost, or silently cap/truncate tool lists at 40–100 tools so later REA tools are never exposed to the model.
+- **Clients with deferred tool search & large-result spilling (e.g., Claude Code):** Tool search loads only tool names and server instructions at startup (`213` REA tool names alone measure `4,429 B` / `~1,107` est. tokens; names + descriptions measure `113,282 B` / `~28,321` est. tokens) and writes text results over `50,000` characters to disk instead of injecting them directly into context. Even in those clients, Tier 1 still avoids the `15.6 s` cold start, `5.3 s` warm RPC latency, extra read/grep turns over a `940 KB` dumped AST file, and neighbor-tool search collisions across 213 similarly named tools.
+
 ---
 
 ## 1-Click Turnkey AI Assistant Setup

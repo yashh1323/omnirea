@@ -66,6 +66,13 @@ Escalate to **Tier 2** immediately if the user asks for:
 
 **Toolchain**: Invoke REA MCP (`npx -y rea-agents@6.7.0 mcp` on Node >=22.19, or `rea-agents@7.0.0` on Node >=22.23.4) tools (`open_binary`, `analyze_function`, `procedure_pseudo_code`, `trace_call_path`, `verify_reconstruction`).
 
+### Twin-Tool Tie-Breakers (Common REA Neighbor Collisions)
+When escalating to Tier 2 across 213+ REA tools, pick explicitly between these frequently confused pairs instead of guessing:
+- **Android (`inspect_android_package` vs `inspect_adb_package`):** Use `inspect_android_package` for static inspection of a local `.apk` file (manifest, permissions, classes via JADX); use `inspect_adb_package` to inspect an already-installed package on a connected Android device via `dumpsys package`.
+- **Web vs Electron (`inspect_web_page` vs `inspect_electron_page`):** Use `inspect_web_page` for a regular browser tab over CDP; use `inspect_electron_page` for a local Electron file page via its loopback CDP endpoint.
+- **Feature Tracing (`trace_feature` vs `trace_application_feature`):** Use `trace_feature` for native binary strings, procedures, and xrefs; use `trace_application_feature` to trace a literal seed across an authenticated JavaScript Application Graph.
+- **Diffing & Comparison (`compare_artifacts` vs `compare_bundles` vs `compare_process_captures` vs `compare_web_captures`):** Use `compare_artifacts` for two static `inspect_artifact` inventories; `compare_bundles` for two on-disk canonical Evidence bundles (absolute paths); `compare_process_captures` for two runtime process/filesystem/HTTP capture observations; and `compare_web_captures` for two passive web page inspections or recorded browser scenarios.
+
 ---
 
 ## Domain Reference Library (All 9 Progressive Guides)
